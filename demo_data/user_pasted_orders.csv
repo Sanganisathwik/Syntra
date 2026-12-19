@@ -1,0 +1,29 @@
+Order_ID,Order_Date,Region,Country,Sales_Channel,Product_Category,Sales_Rep,Units_Sold,Unit_Price_USD,Discount_Pct,Gross_Revenue_USD,Cost_USD,Net_Profit_USD
+ORD-1001,2026-08-02,North America,United States,Enterprise Direct,Enterprise Suite,Aarav,12,4500,0.05,51300,18000,33300
+ORD-1002,2026-08-04,EMEA,United Kingdom,Inbound Web,Core Platform,Liam,8,1800,0.00,14400,4800,9600
+ORD-1003,2026-08-05,APAC,India,Outbound SDR,Analytics Pro,Rohan,15,2200,0.22,25740,10500,15240
+ORD-1004,2026-08-07,LATAM,Brazil,Partner Referral,Core Platform,Sofia,6,1800,0.10,9720,3600,6120
+ORD-1005,2026-08-09,North America,Canada,Inbound Web,AI Add-on,Priya,20,1200,0.05,22800,6000,16800
+ORD-1006,2026-08-11,EMEA,Germany,Enterprise Direct,Enterprise Suite,Elena,10,4500,0.08,41400,15000,26400
+ORD-1007,2026-08-14,APAC,Singapore,Partner Referral,Enterprise Suite,Rohan,5,4500,0.25,16875,7500,9375
+ORD-1008,2026-08-16,North America,United States,Outbound SDR,Analytics Pro,Aarav,14,2200,0.10,27720,9800,17920
+ORD-1009,2026-08-19,LATAM,Mexico,Inbound Web,AI Add-on,Sofia,11,1200,0.05,12540,3300,9240
+ORD-1010,2026-08-21,EMEA,France,Outbound SDR,Core Platform,Liam,9,1800,0.12,14256,5400,8856
+ORD-1011,2026-08-24,APAC,Australia,Inbound Web,Core Platform,Rohan,18,1800,0.18,26568,10800,15768
+ORD-1012,2026-08-27,North America,United States,Enterprise Direct,Enterprise Suite,Priya,16,4500,0.05,68400,24000,44400
+ORD-1013,2026-09-01,EMEA,Netherlands,Partner Referral,Analytics Pro,Elena,7,2200,0.05,14630,4900,9730
+ORD-1014,2026-09-03,APAC,Japan,Enterprise Direct,Enterprise Suite,Rohan,4,4500,0.30,12600,6000,6600
+ORD-1015,2026-09-06,LATAM,Colombia,Outbound SDR,Core Platform,Sofia,10,1800,0.15,15300,6000,9300
+ORD-1016,2026-09-08,North America,United States,Inbound Web,AI Add-on,Aarav,25,1200,0.00,30000,7500,22500
+ORD-1017,2026-09-11,EMEA,United Kingdom,Enterprise Direct,Enterprise Suite,Liam,11,4500,0.10,44550,16500,28050
+ORD-1018,2026-09-14,APAC,India,Inbound Web,AI Add-on,Rohan,22,1200,0.20,21120,6600,14520
+ORD-1019,2026-09-17,North America,Canada,Partner Referral,Analytics Pro,Priya,9,2200,0.05,18810,6300,12510
+ORD-1020,2026-09-20,LATAM,Chile,Inbound Web,Analytics Pro,Sofia,5,2200,0.08,10120,3500,6620
+ORD-1021,2026-09-22,EMEA,Germany,Outbound SDR,AI Add-on,Elena,16,1200,0.05,18240,4800,13440
+ORD-1022,2026-09-25,APAC,South Korea,Outbound SDR,Core Platform,Rohan,13,1800,0.28,16848,7800,9048
+ORD-1023,2026-09-28,North America,United States,Enterprise Direct,Enterprise Suite,Aarav,18,4500,0.05,76950,27000,49950
+ORD-1024,2026-09-30,EMEA,Spain,Inbound Web,Core Platform,Liam,12,1800,0.10,19440,7200,12240
+ORD-1025,2026-10-02,APAC,India,Enterprise Direct,Enterprise Suite,Rohan,6,4500,0.32,18360,9000,9360
+ORD-1026,2026-10-05,LATAM,Brazil,Enterprise Direct,Enterprise Suite,Sofia,4,4500,0.12,15840,6000,9840
+ORD-1027,2026-10-07,North America,United States,Outbound SDR,Core Platform,Priya,15,1800,0.05,25650,9000,16650
+ORD-1028,2026-10-10,EMEA,United Kingdom,Partner Referral,Analytics Pro,Elena,10,2200,0.05,20

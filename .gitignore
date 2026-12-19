@@ -1,0 +1,45 @@
+# Environment secrets (NEVER commit .env)
+.env
+.env.*
+!.env.example
+*.pem
+credentials*.json
+token*.json
+
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+ENV/
+env/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Frontend build, dependencies & test artifacts
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.test-dist/
+frontend/build/
+frontend/*.tsbuildinfo
+frontend/next-env.d.ts
+node_modules/
+
+# Ephemeral session caches, SQLite memory & scratch outputs
+*.sqlite
+*.sqlite3
+*.db
+*.parquet
+syntra_cache/
+tmp/
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
