@@ -1,6 +1,6 @@
-# SYNTRA — Technical Documentation & Feature Reference
+# Verified (SYNTRA) — Technical Documentation & Feature Reference
 
-**SYNTRA** is an **Autonomous AI Data Analyst** platform engineered to turn messy Excel workbooks, CSV/TSV files, and Google Sheets into verified, personalized executive intelligence — handling ingestion preview, spatial table extraction, semantic typing, metric aggregation contracts, cross-tab relational joins, EDA, hypothesis testing, root-cause decomposition, forecasting, Human-in-the-Loop (HITL) repair with undo, supervised Gemini analytics proposals, grounded Markdown/Excel reporting, and a compact, report-aware AI Copilot backed by DuckDB.
+**Verified** (powered by the SYNTRA engine) is an **Autonomous AI Data Analyst** platform engineered to turn messy Excel workbooks, CSV/TSV files, and Google Sheets into verified, auditable executive intelligence — featuring a **`50 / 50 (100.0%)`** Golden Evaluation score, universal **Number Receipts** on every KPI, Kitagawa driver, and statistical finding, durable off-`/tmp` SQLite + Parquet storage, multi-tenant user accounts + hard deletion (`DELETE /session/{id}`, `DELETE /account`), PDF/Markdown/Excel exports, revocable Read-Only Share Links, Slack/Email Scheduled Briefs, and `dbt schema.yml` / Semantic YAML contract exports.
 
 ---
 

@@ -22,7 +22,9 @@ import {
   BookOpen,
   Box,
   BriefcaseBusiness,
+  CalendarClock,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   CircleDollarSign,
   Clock3,
@@ -41,23 +43,28 @@ import {
   LayoutDashboard,
   ListChecks,
   Loader2,
+  Mail,
   MessageSquareCode,
   Moon,
   Palette,
+  ReceiptText,
   RotateCcw,
   Search,
   Send,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Target,
   ThumbsDown,
   ThumbsUp,
   TrendingUp,
   TriangleAlert,
   Truck,
+  UserCheck,
   Users,
   X,
   Zap,
@@ -70,19 +77,23 @@ import type {
   AnalystAskResponse,
   AnalystRoleId,
   AskContextPayload,
+  AuthUser,
+  BenchmarkSummary,
   ChartSpec,
   DashboardSpec,
   HeroKPI,
   HITLCardSpec,
   JoinEdgeSpec,
+  MathProvenance,
   PrimitiveValue,
   RepairPreview,
   SchemaOverridePayload,
   StreamStage,
 } from "@/lib/types";
-import { EChartsCanvas, SingleEChart } from "@/components/EChartsCanvas";
+import { EChartsCanvas, SingleEChart, captureDashboardCharts } from "@/components/EChartsCanvas";
 import { VirtualizedInspector } from "@/components/VirtualizedInspector";
 import { AIChatCard } from "@/components/ui/ai-chat-card";
+import { ReportActionsPanels } from "@/components/ReportActionsPanels";
 import {
   computeGoalPacing,
   formatKpiTooltipText,
@@ -104,6 +115,13 @@ import {
 
 gsap.registerPlugin(useGSAP);
 
+export interface ReceiptModalTarget {
+  title: string;
+  valueFormatted: string;
+  badge: string;
+  provenance?: MathProvenance | null;
+}
+
 export interface GlassyDashboardProps {
   backgroundImage?: string;
   workspaceName?: string;
@@ -111,6 +129,9 @@ export interface GlassyDashboardProps {
   initialTheme?: "light" | "dark";
   stage?: StreamStage;
   spec?: DashboardSpec | null;
+  benchmark?: BenchmarkSummary | null;
+  authUser?: AuthUser | null;
+  onOpenAccount?: () => void;
   partialKpis?: HeroKPI[];
   partialHitl?: HITLCardSpec[];
   schemaDomain?: string;
@@ -122,13 +143,15 @@ export interface GlassyDashboardProps {
   persistedTurns?: AnalystAskResponse[];
   onSendFeedback?: (turnId: string, rating: "up" | "down") => Promise<void>;
   onResolveHitl?: (cardId: string, choiceId: string) => Promise<void>;
+  onResolveSafeFormatting?: () => Promise<void>;
+  onRepairAll?: (policy?: "all_recommended" | "safe_only") => Promise<void>;
   onPreviewRepair?: (cardId: string, choiceId: string) => Promise<RepairPreview | null>;
   onUndoRepair?: () => Promise<void>;
   onOverrideSchema?: (payload: SchemaOverridePayload) => Promise<DashboardSpec | null>;
   onReviewAiProposal?: (payload: AIProposalDecisionPayload) => Promise<DashboardSpec | null>;
   onRefreshAiProposals?: () => Promise<DashboardSpec | null>;
   getReportUrl?: (
-    format?: "markdown" | "xlsx" | "json",
+    format?: "markdown" | "xlsx" | "json" | "pdf",
     filters?: Record<string, string[]>,
     dateRange?: { start_date?: string; end_date?: string }
   ) => string;
@@ -145,41 +168,38 @@ export interface GlassyDashboardProps {
 
 const dashboardStyles = `
 .gd-app {
-  --gd-ink: #171717;
-  --gd-muted: #67625c;
-  --gd-line: rgb(23 23 23 / 11%);
-  --gd-grid: rgb(23 23 23 / 13%);
-  --gd-rim: rgb(255 255 255 / 72%);
-  --gd-edge-light: rgb(255 255 255 / 88%);
-  --gd-edge-shade: rgb(60 50 40 / 12%);
-  --gd-gloss: rgb(255 253 249 / 58%);
-  --gd-frame: rgb(248 247 243 / 68%);
-  --gd-rail: rgb(255 255 255 / 74%);
-  --gd-card: rgb(255 255 255 / 66%);
-  --gd-card-light: rgb(255 255 255 / 45%);
-  --gd-raised: rgb(255 255 255 / 92%);
-  --gd-inner: rgb(248 247 243 / 74%);
+  --gd-ink: #0f172a;
+  --gd-muted: #475569;
+  --gd-line: #e2e8f0;
+  --gd-grid: #e2e8f0;
+  --gd-rim: #e2e8f0;
+  --gd-edge-light: rgb(255 255 255 / 0%);
+  --gd-edge-shade: rgb(15 23 42 / 0%);
+  --gd-gloss: rgb(255 255 255 / 0%);
+  --gd-frame: #ffffff;
+  --gd-rail: #ffffff;
+  --gd-card: #ffffff;
+  --gd-card-light: rgb(255 255 255 / 0%);
+  --gd-raised: #f8fafc;
+  --gd-inner: #f1f5f9;
   --gd-surface: #ffffff;
-  --gd-track: rgb(23 23 23 / 10%);
-  --gd-primary: #171717;
+  --gd-track: #e2e8f0;
+  --gd-primary: #0f172a;
   --gd-primary-ink: #ffffff;
-  --gd-pick: #ffffff;
-  --gd-pick-ink: #171717;
-  --gd-coral: #4f46e5;
-  --gd-teal: #0b6e56;
-  --gd-ochre: #b4690e;
-  --gd-graph-ink: #373430;
-  --gd-focus: #4f46e5;
-  --gd-dark-shadow: 60 48 36;
+  --gd-pick: #0f172a;
+  --gd-pick-ink: #ffffff;
+  --gd-coral: #0f766e;
+  --gd-teal: #0f766e;
+  --gd-ochre: #b45309;
+  --gd-graph-ink: #334155;
+  --gd-focus: #0f766e;
+  --gd-dark-shadow: 15 23 42;
   inline-size: 100%;
   min-inline-size: 0;
   position: relative;
   isolation: isolate;
   overflow-x: clip;
-  background:
-    radial-gradient(ellipse 65% 55% at 15% 15%, rgb(79 70 229 / 10%), transparent 65%),
-    radial-gradient(ellipse 55% 60% at 88% 20%, rgb(14 165 233 / 9%), transparent 65%),
-    linear-gradient(180deg, #f8f7f3 0%, #efeae1 100%);
+  background: #f8fafc;
   color: var(--gd-ink);
   color-scheme: light;
   font-family: "Manrope Variable", ui-sans-serif, system-ui, -apple-system, sans-serif;
@@ -188,45 +208,44 @@ const dashboardStyles = `
   font-variant-numeric: tabular-nums;
 }
 .gd-app[data-theme="dark"] {
-  --gd-ink: #f8f5ef;
-  --gd-muted: #b7afa6;
-  --gd-line: rgb(248 245 239 / 14%);
-  --gd-grid: rgb(248 245 239 / 14%);
-  --gd-rim: rgb(255 255 255 / 16%);
-  --gd-edge-light: rgb(255 255 255 / 24%);
-  --gd-edge-shade: rgb(0 0 0 / 36%);
-  --gd-gloss: rgb(255 255 255 / 8%);
-  --gd-frame: rgb(18 22 33 / 74%);
-  --gd-rail: rgb(23 28 42 / 82%);
-  --gd-card: rgb(24 30 44 / 72%);
-  --gd-card-light: rgb(255 255 255 / 6%);
-  --gd-raised: rgb(36 44 64 / 92%);
-  --gd-inner: rgb(15 20 32 / 72%);
-  --gd-surface: #131926;
-  --gd-track: rgb(248 245 239 / 14%);
-  --gd-primary: #4f46e5;
-  --gd-primary-ink: #ffffff;
-  --gd-pick: #ffffff;
-  --gd-pick-ink: #171717;
-  --gd-coral: #818cf8;
-  --gd-teal: #4ade80;
-  --gd-ochre: #fbbf24;
-  --gd-graph-ink: #d6d0c7;
-  --gd-focus: #818cf8;
+  --gd-ink: #f8fafc;
+  --gd-muted: #94a3b8;
+  --gd-line: #27272a;
+  --gd-grid: #27272a;
+  --gd-rim: #27272a;
+  --gd-edge-light: rgb(255 255 255 / 0%);
+  --gd-edge-shade: rgb(0 0 0 / 0%);
+  --gd-gloss: rgb(255 255 255 / 0%);
+  --gd-frame: #09090b;
+  --gd-rail: #111113;
+  --gd-card: #111113;
+  --gd-card-light: rgb(255 255 255 / 0%);
+  --gd-raised: #18181b;
+  --gd-inner: #18181b;
+  --gd-surface: #111113;
+  --gd-track: #27272a;
+  --gd-primary: #14b8a6;
+  --gd-primary-ink: #042f2e;
+  --gd-pick: #14b8a6;
+  --gd-pick-ink: #042f2e;
+  --gd-coral: #2dd4bf;
+  --gd-teal: #14b8a6;
+  --gd-ochre: #f59e0b;
+  --gd-graph-ink: #cbd5e1;
+  --gd-focus: #14b8a6;
   --gd-dark-shadow: 0 0 0;
-  background:
-    radial-gradient(ellipse 65% 55% at 15% 15%, rgb(99 102 241 / 14%), transparent 65%),
-    radial-gradient(ellipse 55% 60% at 88% 20%, rgb(56 189 248 / 10%), transparent 65%),
-    linear-gradient(180deg, #0b101d 0%, #060913 100%);
+  background: #09090b;
   color-scheme: dark;
 }
 
-.gd-app *, .gd-app *::before, .gd-app *::after { box-sizing: border-box; }
-.gd-app :where(button, input, select) { color: inherit; font: inherit; }
+@layer base {
+  .gd-app *, .gd-app *::before, .gd-app *::after { box-sizing: border-box; }
+  .gd-app :where(button, input, select) { color: inherit; font: inherit; }
+  .gd-app a { color: inherit; text-decoration: none; }
+  .gd-app :where(h1, h2, h3, p, figure) { margin: 0; }
+}
 .gd-app :where(button, a, input, select):focus-visible { outline: 2px solid var(--gd-focus); outline-offset: 3px; }
-.gd-app a { color: inherit; text-decoration: none; }
 .gd-app button { cursor: pointer; }
-.gd-app :where(h1, h2, h3, p, figure) { margin: 0; }
 .gd-app svg { flex: none; }
 .gd-sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -236,13 +255,11 @@ const dashboardStyles = `
   inset: 0;
   background-size: cover;
   background-position: center 55%;
-  opacity: 0.22;
-  filter: sepia(0.18) saturate(0.8);
+  opacity: 0;
   pointer-events: none;
 }
 .gd-app[data-theme="dark"] .gd-bg-photo {
-  opacity: 0.14;
-  filter: saturate(0.75) brightness(0.65);
+  opacity: 0;
 }
 .gd-surround {
   inline-size: min(calc(100% - 76px), 1360px);
@@ -251,100 +268,95 @@ const dashboardStyles = `
 }
 .gd-top, .gd-dock {
   border: 1px solid var(--gd-rim);
-  background: linear-gradient(165deg, var(--gd-gloss), transparent 35% 75%, var(--gd-gloss)), var(--gd-rail);
-  box-shadow:
-    inset 1px 1px 1px var(--gd-edge-light),
-    inset -1px -1px 1px var(--gd-edge-shade),
-    0 8px 24px rgb(var(--gd-dark-shadow) / 10%);
-  backdrop-filter: blur(16px) saturate(1.25);
-  -webkit-backdrop-filter: blur(16px) saturate(1.25);
+  background: var(--gd-rail);
+  box-shadow: 0 1px 3px rgb(var(--gd-dark-shadow) / 6%);
 }
 .gd-top {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(240px, 460px) minmax(0, 1fr);
+  grid-template-columns: minmax(170px, 1fr) minmax(200px, 340px) auto;
   align-items: center;
-  gap: 12px;
-  min-block-size: 62px;
+  gap: 10px;
+  min-block-size: 54px;
   border-radius: 999px;
   padding: 6px 10px 6px 14px;
 }
-.gd-brand { display: flex; align-items: center; gap: 10px; min-inline-size: 0; padding-inline-start: 2px; }
+.gd-brand { display: flex; align-items: center; gap: 10px; min-inline-size: 0; overflow: hidden; padding-inline-start: 2px; }
 .gd-logo {
-  inline-size: 36px; block-size: 36px; display: grid; place-items: center;
+  flex: none;
+  inline-size: 34px; block-size: 34px; display: grid; place-items: center;
   border-radius: 50%; background: var(--gd-primary); color: var(--gd-primary-ink);
   box-shadow: 0 2px 8px rgb(var(--gd-dark-shadow) / 14%);
 }
-.gd-brand strong { display: block; font-size: 12px; letter-spacing: .14em; line-height: 1.1; font-weight: 800; }
-.gd-brand small { display: block; margin-block-start: 3px; font-size: 10.5px; color: var(--gd-muted); }
+.gd-brand strong { display: block; font-size: 12px; letter-spacing: .1em; line-height: 1.15; font-weight: 800; }
+.gd-brand small { display: block; margin-block-start: 2px; font-size: 10.5px; color: var(--gd-muted); }
 .gd-ask {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-block-size: 44px;
+  gap: 8px;
+  min-inline-size: 0;
+  inline-size: 100%;
+  min-block-size: 38px;
   max-inline-size: 100%;
+  overflow: hidden;
   border: 1px solid var(--gd-line);
   border-radius: 999px;
   background: var(--gd-inner);
-  padding: 4px 14px 4px 10px;
+  padding: 4px 12px 4px 10px;
   text-align: start;
   transition: background-color 180ms ease, border-color 180ms ease;
 }
 .gd-ask:hover, .gd-icon-button:hover, .gd-home-button:hover { background: var(--gd-raised); border-color: var(--gd-coral); }
 .gd-orb {
   flex: none;
-  inline-size: 24px;
-  block-size: 24px;
+  inline-size: 8px;
+  block-size: 8px;
   border-radius: 50%;
-  background:
-    radial-gradient(ellipse at 32% 24%, #eef2ff 8%, #a5b4fc 32%, transparent 62%),
-    radial-gradient(ellipse at 68% 58%, #6366f1, #4f46e5 58%, #312e81 86%);
-  box-shadow: 0 0 0 3px rgb(79 70 229 / 14%), 0 2px 8px rgb(79 70 229 / 32%);
+  background: var(--gd-coral);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gd-coral) 16%, transparent);
 }
 .gd-prompt {
+  min-inline-size: 0;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  font-size: 12px; font-weight: 700;
+  font-size: 11.5px; font-weight: 600; color: var(--gd-ink);
 }
-.gd-ask-search { margin-inline-start: auto; width: 15px; height: 15px; color: var(--gd-muted); }
-.gd-top-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.gd-ask-search { flex: none; margin-inline-start: auto; width: 14px; height: 14px; color: var(--gd-muted); }
+.gd-top-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; flex-wrap: nowrap; }
 .gd-icon-button {
-  position: relative; min-inline-size: 42px; min-block-size: 42px; display: inline-grid; place-items: center;
+  position: relative; min-inline-size: 36px; min-block-size: 36px; flex: none; display: inline-grid; place-items: center;
   border-radius: 999px; border: 1px solid var(--gd-line); padding: 0; background: var(--gd-inner);
-  transition: background-color 180ms ease;
+  transition: background-color 180ms ease, border-color 180ms ease;
 }
-.gd-icon-button svg { width: 17px; height: 17px; stroke-width: 1.8; }
+.gd-icon-button svg { width: 15px; height: 15px; stroke-width: 1.9; }
 .gd-home-button {
-  display: inline-flex; align-items: center; gap: 6px;
-  min-block-size: 42px; padding: 0 14px;
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  min-block-size: 36px; padding: 0 12px;
   border-radius: 999px; border: 1px solid var(--gd-line);
-  background: var(--gd-inner); font-size: 12px; font-weight: 700;
+  background: var(--gd-inner); font-size: 11.5px; font-weight: 700;
   white-space: nowrap;
   transition: background-color 180ms ease, border-color 180ms ease;
 }
-.gd-home-button svg { width: 15px; height: 15px; stroke-width: 1.9; color: var(--gd-coral); }
+.gd-home-button svg { width: 14px; height: 14px; stroke-width: 1.9; color: var(--gd-coral); }
 .gd-notices { background: var(--gd-raised); }
 .gd-notices i {
   position: absolute; block-size: 7px; inline-size: 7px; inset: 8px 8px auto auto; border-radius: 50%;
   background: var(--gd-coral); box-shadow: 0 0 0 2px var(--gd-surface);
 }
 
-.gd-stage-wrap { position: relative; margin-block: 14px 0; }
+.gd-stage-wrap { position: relative; margin-block: 14px 0; min-inline-size: 0; max-inline-size: 100%; }
 .gd-stage {
+  min-inline-size: 0;
+  max-inline-size: 100%;
   color: var(--gd-ink);
   border: 1px solid var(--gd-rim);
-  border-radius: 32px;
-  background:
-    linear-gradient(148deg, var(--gd-gloss), transparent 22% 78%, color-mix(in srgb, var(--gd-gloss) 48%, transparent)),
-    var(--gd-frame);
-  box-shadow:
-    inset 1px 1px 1px var(--gd-edge-light),
-    inset -1px -1px 1px var(--gd-edge-shade),
-    0 20px 60px rgb(var(--gd-dark-shadow) / 14%);
-  backdrop-filter: blur(var(--gd-panel-frost, 14px)) saturate(1.2);
-  -webkit-backdrop-filter: blur(var(--gd-panel-frost, 14px)) saturate(1.2);
+  border-radius: 24px;
+  background: var(--gd-frame);
+  box-shadow: 0 1px 4px rgb(var(--gd-dark-shadow) / 5%);
 }
 .gd-stage-scroll {
   min-block-size: 560px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   border-radius: inherit;
   padding: clamp(20px, 2.2vw, 34px) clamp(22px, 3vw, 44px) 46px;
 }
@@ -384,8 +396,9 @@ const dashboardStyles = `
 .gd-secondary:hover { border-color: var(--gd-coral); }
 .gd-primary svg, .gd-secondary svg { width: 14px; height: 14px; }
 .gd-export { white-space: nowrap; }
-.gd-content { min-inline-size: 0; }
-.gd-analytics, .gd-command-grid, .gd-command-side, .gd-summary, .gd-metric-grid, .gd-analytics-grid { display: grid; gap: 13px; }
+.gd-content { min-inline-size: 0; max-inline-size: 100%; }
+.gd-analytics, .gd-command-grid, .gd-command-side, .gd-summary, .gd-metric-grid, .gd-analytics-grid { display: grid; gap: 13px; min-inline-size: 0; }
+.gd-analytics, .gd-command-side { grid-template-columns: minmax(0, 1fr); }
 .gd-command-grid { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 1.05fr); align-items: stretch; }
 .gd-command-side { grid-column: 1; align-content: start; }
 .gd-command-grid > .gd-activity { grid-column: 2 / -1; }
@@ -396,12 +409,9 @@ const dashboardStyles = `
 .gd-panel, .gd-metric, .gd-summary {
   min-inline-size: 0;
   border: 1px solid var(--gd-rim);
-  border-radius: 22px;
-  background: linear-gradient(144deg, var(--gd-card-light), transparent 68%), var(--gd-card);
-  box-shadow:
-    inset 0 1px 1px var(--gd-edge-light),
-    inset 0 -1px 1px var(--gd-edge-shade),
-    0 6px 20px rgb(var(--gd-dark-shadow) / 7%);
+  border-radius: 16px;
+  background: var(--gd-card);
+  box-shadow: 0 1px 2px rgb(var(--gd-dark-shadow) / 4%);
 }
 .gd-summary { border-radius: 22px; background: var(--gd-inner); }
 .gd-summary .gd-metric { border-radius: 16px; }
@@ -560,16 +570,16 @@ const dashboardStyles = `
 .gd-lane header h3 { min-inline-size: 0; font-size: 11px; font-weight: 800; }
 .gd-lane header span { margin-inline-start: auto; color: var(--gd-muted); font-size: 10px; }
 .gd-work-item {
-  display: grid; gap: 5px; width: 100%; text-align: start; border-radius: 12px; padding: 10px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; width: 100%; min-inline-size: 0; text-align: start; border-radius: 12px; padding: 10px;
   border: 1px solid var(--gd-rim); background: var(--gd-card);
   box-shadow: inset 0 1px 0 var(--gd-gloss);
 }
 .gd-work-item + .gd-work-item { margin-top: 7px; }
 .gd-work-item:hover { background: var(--gd-raised); border-color: var(--gd-coral); }
-.gd-work-titlerow, .gd-work-meta { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
-.gd-work-titlerow strong { font-size: 11.5px; font-weight: 800; }
-.gd-work-titlerow svg { width: 14px; height: 14px; }
-.gd-work-detail { font-size: 10.5px; line-height: 1.42; color: var(--gd-muted); }
+.gd-work-titlerow, .gd-work-meta { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-inline-size: 0; }
+.gd-work-titlerow strong { font-size: 11.5px; font-weight: 800; overflow-wrap: anywhere; }
+.gd-work-titlerow svg { width: 14px; height: 14px; flex: none; }
+.gd-work-detail { font-size: 10.5px; line-height: 1.42; color: var(--gd-muted); overflow-wrap: anywhere; }
 .gd-work-meta { font-size: 9.5px; font-weight: 700; margin-top: 2px; color: var(--gd-muted); }
 
 .gd-dock {
@@ -657,6 +667,11 @@ const dashboardStyles = `
   .gd-command-side { grid-column: 2; }
   .gd-command-grid > .gd-activity { grid-column: 1 / -1; }
   .gd-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 1080px) {
+  .gd-top { grid-template-columns: minmax(0, 1fr) auto; padding: 8px 10px; gap: 8px 10px; border-radius: 22px; }
+  .gd-ask { grid-area: 2 / 1 / 3 / -1; min-block-size: 38px; }
+  .gd-top-actions { grid-area: 1 / 2; }
 }
 @media (max-width: 760px) {
   .gd-surround { padding-top: 12px; padding-bottom: 84px; inline-size: calc(100% - 20px); }
@@ -989,7 +1004,8 @@ function Panel({
   );
 }
 
-type View = "command" | "trends" | "metrics" | "operations" | "report" | "workbench";
+type View = "command" | "trends" | "metrics" | "report";
+type DrawerKind = "repairs" | "schema" | null;
 
 type MetricProps = {
   title: string;
@@ -1044,9 +1060,9 @@ function Metric({ title, icon, value, format, rawLabel, change, detail, tone, to
             type="button"
             onClick={onShowMath}
             className="ml-auto cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-2 py-0.5 text-[10px] font-bold text-[var(--gd-ink)] transition-colors hover:border-[var(--gd-primary)]"
-            title="Show formula, DuckDB SQL, row count, and applied filters"
+            title="Inspect Receipt ID, formula, DuckDB SQL, rows, and filters"
           >
-            Math
+            Receipt
           </button>
         )}
       </div>
@@ -1163,8 +1179,21 @@ function inferCountFormat(kpi: HeroKPI): CountFormat {
   return "raw";
 }
 
+const DOMAIN_DISPLAY_MAP: Record<string, string> = {
+  ECOMMERCE_RETAIL: "E-Commerce & Retail",
+  INDUSTRIAL_MANUFACTURING: "Industrial & Manufacturing",
+  B2B_SAAS: "B2B SaaS & Revenue",
+  OPERATIONS_LOGISTICS: "Operations & Logistics",
+  FINANCE_TREASURY: "Finance & Treasury",
+  HEALTHCARE_OPS: "Healthcare Operations",
+  MARKETING_GROWTH: "Marketing & Growth",
+  GENERAL_ENTERPRISE: "General Enterprise",
+};
+
 function formatDomainLabel(domain?: string): string {
   if (!domain) return "Autonomous BI";
+  const key = domain.trim().toUpperCase();
+  if (DOMAIN_DISPLAY_MAP[key]) return DOMAIN_DISPLAY_MAP[key];
   return domain
     .toLowerCase()
     .split("_")
@@ -1290,8 +1319,10 @@ function CommandView({
   activeFilters = {},
   onSlice,
   open,
+  onOpenDrawer,
   onAskKpi,
   onShowMath,
+  onShowReceipt,
   isMutating = false,
   executiveMode = true,
   onReviewAiProposal,
@@ -1310,8 +1341,10 @@ function CommandView({
   activeFilters?: Record<string, string[]>;
   onSlice?: (filters: Record<string, string>) => Promise<void>;
   open: (view: View) => void;
+  onOpenDrawer?: (drawer: DrawerKind) => void;
   onAskKpi?: (kpi: HeroKPI) => void;
   onShowMath?: (kpi: HeroKPI) => void;
+  onShowReceipt?: (target: ReceiptModalTarget) => void;
   isMutating?: boolean;
   executiveMode?: boolean;
   onReviewAiProposal?: (payload: AIProposalDecisionPayload) => Promise<DashboardSpec | null>;
@@ -1741,6 +1774,25 @@ function CommandView({
                         Next: {f.next_action}
                       </div>
                     )}
+                    {onShowReceipt && f.receipt && (
+                      <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--gd-line)] pt-1.5 text-[10px]">
+                        <span className="font-mono text-[var(--gd-muted)]">{f.receipt.receipt_id || "RCP"}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onShowReceipt({
+                              title: f.title,
+                              valueFormatted: f.is_significant ? "Verified Driver" : "Qualified Finding",
+                              badge: f.category,
+                              provenance: f.receipt,
+                            })
+                          }
+                          className="cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-card)] px-2 py-0.5 font-bold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
+                        >
+                          Receipt
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1851,8 +1903,9 @@ function CommandView({
                         type="button"
                         onClick={() => onShowMath(kpi)}
                         className="cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-2 py-0.5 text-[10px] font-bold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
+                        title="Inspect Verified Receipt ID, formula, SQL, rows, and filters"
                       >
-                        Math
+                        Receipt
                       </button>
                     )}
                   </div>
@@ -1970,7 +2023,7 @@ function CommandView({
             </div>
             <button
               type="button"
-              onClick={() => open("operations")}
+              onClick={() => onOpenDrawer?.("repairs")}
               className="shrink-0 cursor-pointer text-[11px] font-bold hover:underline"
               style={{ color: accentHex }}
             >
@@ -2016,6 +2069,23 @@ function CommandView({
                       : "Horizontal segment comparison")}
               </p>
             </div>
+            {onShowReceipt && spec?.kitagawa_drivers?.receipt && (
+              <button
+                type="button"
+                onClick={() => {
+                  const kd = spec.kitagawa_drivers!;
+                  onShowReceipt({
+                    title: `Kitagawa Decomposition (${kd.dimension})`,
+                    valueFormatted: `${kd.total_variance >= 0 ? "+" : ""}${kd.total_variance.toFixed(2)} net Δ`,
+                    badge: `${kd.numerator} / ${kd.denominator}`,
+                    provenance: kd.receipt,
+                  });
+                }}
+                className="shrink-0 cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-2.5 py-0.5 text-[10px] font-bold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
+              >
+                Receipt
+              </button>
+            )}
           </div>
 
           {showTech && spec?.kitagawa_drivers && spec.kitagawa_drivers.top_drivers.length > 0 ? (
@@ -2233,6 +2303,7 @@ function TrendsView({
   activeFilters = {},
   download,
   onSlice,
+  onShowReceipt,
 }: {
   period: Period;
   spec?: DashboardSpec | null;
@@ -2241,6 +2312,7 @@ function TrendsView({
   activeFilters?: Record<string, string[]>;
   download: () => void;
   onSlice?: (filters: Record<string, string>) => Promise<void>;
+  onShowReceipt?: (target: ReceiptModalTarget) => void;
 }) {
   const traj = spec?.charts?.find((c) => c.chart_type === "trajectory_forecast");
   const donut = spec?.charts?.find((c) => c.chart_type === "donut");
@@ -2342,8 +2414,24 @@ function TrendsView({
             />
           </div>
           {kitagawa.power_warning && (
-            <div className="rounded-xl border border-amber-500/35 bg-amber-50/85 px-3.5 py-2 text-xs font-medium text-amber-900 dark:bg-amber-950/35 dark:text-amber-200">
-              Statistical Power Note: {kitagawa.power_warning}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-50/85 px-3.5 py-2 text-xs font-medium text-amber-900 dark:bg-amber-950/35 dark:text-amber-200">
+              <span>Statistical Power Note: {kitagawa.power_warning}</span>
+              {onShowReceipt && kitagawa.receipt && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onShowReceipt({
+                      title: `Kitagawa Decomposition (${kitagawa.dimension})`,
+                      valueFormatted: `${kitagawa.total_variance >= 0 ? "+" : ""}${kitagawa.total_variance.toFixed(2)} net Δ`,
+                      badge: `${kitagawa.numerator} / ${kitagawa.denominator}`,
+                      provenance: kitagawa.receipt,
+                    })
+                  }
+                  className="cursor-pointer rounded-full border border-amber-500/40 bg-white px-2.5 py-0.5 text-[10px] font-bold text-amber-950 hover:border-[var(--gd-primary)]"
+                >
+                  Receipt
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -2795,7 +2883,7 @@ function OperationsView({
       </Panel>
 
       {spec && (
-        <div data-gd-enter>
+        <div data-gd-enter className="min-w-0 max-w-full">
           <VirtualizedInspector
             sessionId={spec.session_id}
             previewRows={spec.preview_rows}
@@ -2978,12 +3066,14 @@ function PipelineJourneyStrip({
   joins,
   currentView,
   onNavigate,
+  onOpenDrawer,
 }: {
   spec: DashboardSpec;
   hitlCards: HITLCardSpec[];
   joins: JoinEdgeSpec[];
   currentView: View;
   onNavigate: (view: View) => void;
+  onOpenDrawer: (drawer: DrawerKind) => void;
 }) {
   const tableCount = Object.keys(spec.table_row_counts || {}).length || 1;
   const unresolvedCount = hitlCards.filter((c) => !c.resolved).length;
@@ -2993,14 +3083,16 @@ function PipelineJourneyStrip({
     num: string;
     title: string;
     detail: string;
-    target: View;
+    target: View | DrawerKind;
+    kind: "view" | "drawer";
     status: "done" | "warn";
   }[] = [
     {
       num: "01",
       title: "Raw Ingestion",
       detail: `${tableCount} table(s) · ${spec.total_rows.toLocaleString()} rows`,
-      target: "workbench",
+      target: "schema",
+      kind: "drawer",
       status: "done",
     },
     {
@@ -3010,14 +3102,16 @@ function PipelineJourneyStrip({
         unresolvedCount > 0
           ? `${joins.length} join(s) · ${unresolvedCount} HITL flag`
           : `${joins.length} join(s) · Quality verified`,
-      target: "operations",
+      target: "repairs",
+      kind: "drawer",
       status: unresolvedCount > 0 ? "warn" : "done",
     },
     {
       num: "03",
       title: "EDA & Stats",
       detail: `${spec.hero_kpis.length} KPIs · ${findingsCount} finding(s) · ${testsCount} test(s)`,
-      target: "workbench",
+      target: "trends",
+      kind: "view",
       status: "done",
     },
     {
@@ -3025,6 +3119,7 @@ function PipelineJourneyStrip({
       title: "Dashboard & Advisor",
       detail: "Interactive Brief & Report AI Ready",
       target: "report",
+      kind: "view",
       status: "done",
     },
   ];
@@ -3036,14 +3131,18 @@ function PipelineJourneyStrip({
     >
       {stages.map((st, idx) => {
         const isCurrent =
-          (st.target === "operations" && currentView === "operations") ||
-          (st.target === "report" && currentView === "report") ||
-          (st.target === "workbench" && currentView === "workbench" && st.num !== "01");
+          (st.kind === "view" && st.target === currentView);
         return (
           <button
             key={st.num}
             type="button"
-            onClick={() => onNavigate(st.target)}
+            onClick={() => {
+              if (st.kind === "drawer") {
+                onOpenDrawer(st.target as DrawerKind);
+              } else {
+                onNavigate(st.target as View);
+              }
+            }}
             className={`group flex cursor-pointer items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition-all ${
               isCurrent
                 ? "border-[var(--gd-primary)]/45 bg-[var(--gd-card)] shadow-sm"
@@ -3424,6 +3523,7 @@ function ReportView({
   onAskAnalyst,
   getReportUrl,
   onShowMath,
+  onShowReceipt,
 }: {
   spec?: DashboardSpec | null;
   turns: AnalystAskResponse[];
@@ -3442,13 +3542,46 @@ function ReportView({
     context?: AskContextPayload
   ) => Promise<AnalystAskResponse | null>;
   getReportUrl?: (
-    format?: "markdown" | "xlsx" | "json",
+    format?: "markdown" | "xlsx" | "json" | "pdf",
     filters?: Record<string, string[]>,
     dateRange?: { start_date?: string; end_date?: string }
   ) => string;
   onShowMath?: (kpi: HeroKPI) => void;
+  onShowReceipt?: (target: ReceiptModalTarget) => void;
 }) {
   const [plainLanguage, setPlainLanguage] = useState(true);
+  const [actionPanel, setActionPanel] = useState<"share" | "schedule" | "email" | null>(null);
+  const [shareMenuOpen, setShareMenuOpen] = useState(false);
+  const [showGoalDrawer, setShowGoalDrawer] = useState(false);
+  const [showAllKpis, setShowAllKpis] = useState(false);
+  const [showAllFindings, setShowAllFindings] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState<boolean>(Boolean(prefilledQuestion));
+  const [isPublishingPdf, setIsPublishingPdf] = useState(false);
+  const [publishNotice, setPublishNotice] = useState<string | null>(null);
+  const shareMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (prefilledQuestion) setCopilotOpen(true);
+  }, [prefilledQuestion]);
+
+  useEffect(() => {
+    if (!shareMenuOpen) return;
+    const onOutside = (e: globalThis.MouseEvent) => {
+      if (shareMenuRef.current && !shareMenuRef.current.contains(e.target as Node)) {
+        setShareMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShareMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [shareMenuOpen]);
+
   const report = spec?.report;
   const inv = spec?.investigation;
   const findings = report?.findings || inv?.findings || [];
@@ -3461,17 +3594,72 @@ function ReportView({
   const primaryDim = extremes?.by_dimension?.[0];
   const hero = spec?.hero_kpis?.[0];
   const secondaryHero = spec?.hero_kpis?.[1];
+  const isCurrencyHero = hero?.format_type === "CURRENCY" || Boolean(hero?.value_formatted?.startsWith("$"));
+  const fmtRate = (v: number) => `${isCurrencyHero ? "$" : ""}${Math.round(v).toLocaleString()}/d`;
+  const sourceTables = Array.from(new Set(kpiRows.map((k) => k.table).filter(Boolean)));
+  const hasKpiDeltas = kpiRows.some(
+    (k) =>
+      (k.delta && !["Baseline", "N/A", "—"].includes(k.delta)) ||
+      (k.comparison && !["N/A", "—"].includes(k.comparison))
+  );
+  const visibleKpiRows = showAllKpis ? kpiRows : kpiRows.slice(0, 5);
+  const visibleFindings = showAllFindings ? findings : findings.slice(0, 3);
   const confPct = report?.confidence_pct ?? Math.round((spec?.confidence_score ?? 0) * 100);
+  const openChecksCount = (spec?.hitl_cards || []).filter((c) => !c.resolved).length;
+  const isVerifiedClean =
+    Boolean(report?.is_autonomous ?? spec?.is_autonomous) &&
+    openChecksCount === 0 &&
+    confPct >= 85;
   const isGemini = Boolean(report?.synthesized_by && report.synthesized_by !== "deterministic-engine");
   const filterLabels = Object.entries(activeFilters || {})
     .filter(([, vals]) => vals.length > 0)
     .map(([col, vals]) => `${col}=${vals.join(",")}`);
 
+  const handlePublishVisualPdf = async () => {
+    if (!spec?.session_id) return;
+    setIsPublishingPdf(true);
+    setPublishNotice(null);
+    const apiBase = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    try {
+      const chartImages = captureDashboardCharts();
+      const res = await fetch(`${apiBase}/api/v1/session/${spec.session_id}/report/publish`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          filters: activeFilters || {},
+          start_date: dateRange?.start_date,
+          end_date: dateRange?.end_date,
+          custom_title: report?.title || "Verified Executive Report",
+          chart_images: chartImages,
+        }),
+      });
+      if (!res.ok) throw new Error(`Publish failed (${res.status})`);
+      const data = await res.json();
+      const pdfLink = document.createElement("a");
+      pdfLink.href = `${apiBase}${data.pdf_url}`;
+      pdfLink.download = `verified-report-${spec.session_id.slice(0, 8)}.pdf`;
+      pdfLink.click();
+
+      if (data.email_delivery?.recipients?.length) {
+        setPublishNotice(
+          `Visual PDF (${data.charts_count} chart(s)) exported & emailed (${data.email_delivery.status}) to ${data.email_delivery.recipients.join(", ")}.`
+        );
+      } else {
+        setPublishNotice(`Visual PDF (${data.charts_count} chart(s)) exported cleanly.`);
+      }
+    } catch (err: unknown) {
+      setPublishNotice(err instanceof Error ? err.message : "Failed to publish visual PDF.");
+    } finally {
+      setIsPublishingPdf(false);
+    }
+  };
+
   return (
-    <div className="space-y-4">
-      {/* 1. Editorial Executive Masthead & Summary */}
+    <div className={copilotOpen ? "space-y-5" : "mx-auto max-w-5xl space-y-5"}>
+      {/* 1. Calm Editorial Masthead + Streamlined Action Bar */}
       <section className="gd-panel !p-6">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--gd-line)] pb-4">
+        <div className="flex flex-col gap-4 border-b border-[var(--gd-line)] pb-5 md:flex-row md:items-start md:justify-between">
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[var(--gd-muted)]">
               <span className="uppercase tracking-wider text-[var(--gd-primary)]">
@@ -3480,28 +3668,34 @@ function ReportView({
               <span>·</span>
               <span className="tabular-nums">{spec ? `${spec.total_rows.toLocaleString()} records` : "Session brief"}</span>
               <span>·</span>
-              <span className={spec?.is_autonomous ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}>
-                {confPct}% {spec?.is_autonomous ? "Verified" : "Review Suggested"}
+              <span
+                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-bold ${
+                  isVerifiedClean
+                    ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : "bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                }`}
+              >
+                {confPct}% {isVerifiedClean ? "Verified" : "Draft — Review Required"}
               </span>
               {isGemini && (
                 <>
                   <span>·</span>
-                  <span className="font-bold text-[var(--gd-primary)]">Gemini ({report?.synthesized_by})</span>
+                  <span className="font-semibold text-[var(--gd-muted)]">Gemini Brief</span>
                 </>
               )}
             </div>
-            <h2 className="mt-1.5 text-xl font-bold tracking-tight text-[var(--gd-ink)] sm:text-2xl">
+            <h2 className="mt-2 text-xl font-bold tracking-tight text-[var(--gd-ink)] sm:text-2xl">
               {report?.title || "Executive Analytical Briefing"}
             </h2>
-            <p className="mt-1 text-xs text-[var(--gd-muted)]">
-              Objective: {spec?.objective || report?.objective || "Comprehensive autonomous analysis"}
+            <p className="mt-1 text-xs leading-relaxed text-[var(--gd-muted)]">
+              {spec?.objective || report?.objective || "Comprehensive autonomous analysis"}
               {(filterLabels.length > 0 || dateRange?.start_date || dateRange?.end_date) && (
                 <span className="ml-2 font-semibold text-[var(--gd-primary)]">
-                  · Scope:{" "}
+                  · Filtered:{" "}
                   {[
                     filterLabels.join(", "),
                     dateRange?.start_date || dateRange?.end_date
-                      ? `${dateRange?.start_date || "start"}..${dateRange?.end_date || "end"}`
+                      ? `${dateRange?.start_date || "start"} to ${dateRange?.end_date || "end"}`
                       : "",
                   ]
                     .filter(Boolean)
@@ -3510,55 +3704,214 @@ function ReportView({
               )}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Report detail level"
+              className="inline-flex rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] p-0.5 text-[11px] font-semibold"
+            >
+              <button
+                type="button"
+                onClick={() => setPlainLanguage(true)}
+                className={`cursor-pointer rounded-full px-2.5 py-1 transition ${
+                  plainLanguage
+                    ? "bg-[var(--gd-card)] text-[var(--gd-ink)] shadow-xs"
+                    : "text-[var(--gd-muted)] hover:text-[var(--gd-ink)]"
+                }`}
+              >
+                Brief
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlainLanguage(false)}
+                className={`cursor-pointer rounded-full px-2.5 py-1 transition ${
+                  !plainLanguage
+                    ? "bg-[var(--gd-card)] text-[var(--gd-ink)] shadow-xs"
+                    : "text-[var(--gd-muted)] hover:text-[var(--gd-ink)]"
+                }`}
+              >
+                Technical
+              </button>
+            </div>
+
+            {pacing && (
+              <button
+                type="button"
+                onClick={() => setShowGoalDrawer((g) => !g)}
+                className={showGoalDrawer ? "gd-primary" : "gd-secondary"}
+                title="Open custom target & pacing calculator"
+              >
+                <Target aria-hidden="true" />
+                Set Target
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setPlainLanguage((p) => !p)}
-              className="gd-secondary"
-              title="Toggle plain-language business prose vs technical statistical jargon"
+              onClick={() => setCopilotOpen((o) => !o)}
+              className={copilotOpen ? "gd-primary" : "gd-secondary"}
+              title="Ask follow-up questions alongside this report"
             >
-              {plainLanguage ? "Plain Language: ON" : "Technical Stats: ON"}
+              <MessageSquareCode aria-hidden="true" />
+              {copilotOpen ? "Hide Copilot" : "Ask Copilot"}
             </button>
+
             {getReportUrl && spec && (
               <>
-                <a href={getReportUrl("markdown", activeFilters, dateRange)} download className="gd-secondary">
-                  <Download aria-hidden="true" />
-                  Markdown
-                </a>
-                <a href={getReportUrl("xlsx", activeFilters, dateRange)} download className="gd-primary">
-                  <ArrowDownToLine aria-hidden="true" />
-                  Excel Workbook
-                </a>
+                <div ref={shareMenuRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShareMenuOpen((o) => !o)}
+                    aria-expanded={shareMenuOpen}
+                    className="gd-secondary"
+                  >
+                    <Share2 aria-hidden="true" />
+                    Share &amp; Export
+                    <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 opacity-70" />
+                  </button>
+                  {shareMenuOpen && (
+                    <div className="absolute right-0 z-30 mt-2 w-52 rounded-xl border border-[var(--gd-line)] bg-[var(--gd-card)] p-1.5 text-xs shadow-lg">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionPanel((p) => (p === "email" ? null : "email"));
+                          setShareMenuOpen(false);
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-[var(--gd-ink)] hover:bg-[var(--gd-inner)]"
+                      >
+                        <Mail className="h-3.5 w-3.5 text-[var(--gd-muted)]" aria-hidden="true" />
+                        Email Report
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionPanel((p) => (p === "schedule" ? null : "schedule"));
+                          setShareMenuOpen(false);
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-[var(--gd-ink)] hover:bg-[var(--gd-inner)]"
+                      >
+                        <CalendarClock className="h-3.5 w-3.5 text-[var(--gd-muted)]" aria-hidden="true" />
+                        Schedule Brief
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionPanel((p) => (p === "share" ? null : "share"));
+                          setShareMenuOpen(false);
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-[var(--gd-ink)] hover:bg-[var(--gd-inner)]"
+                      >
+                        <Share2 className="h-3.5 w-3.5 text-[var(--gd-muted)]" aria-hidden="true" />
+                        Create Share Link
+                      </button>
+                      <div className="my-1 border-t border-[var(--gd-line)]" />
+                      <a
+                        href={getReportUrl("xlsx", activeFilters, dateRange)}
+                        download
+                        onClick={() => setShareMenuOpen(false)}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 font-medium text-[var(--gd-ink)] hover:bg-[var(--gd-inner)]"
+                      >
+                        <ArrowDownToLine className="h-3.5 w-3.5 text-[var(--gd-muted)]" aria-hidden="true" />
+                        Excel Workbook (.xlsx)
+                      </a>
+                      <a
+                        href={getReportUrl("markdown", activeFilters, dateRange)}
+                        download
+                        onClick={() => setShareMenuOpen(false)}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 font-medium text-[var(--gd-ink)] hover:bg-[var(--gd-inner)]"
+                      >
+                        <Download className="h-3.5 w-3.5 text-[var(--gd-muted)]" aria-hidden="true" />
+                        Markdown (.md)
+                      </a>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isPublishingPdf}
+                  onClick={() => void handlePublishVisualPdf()}
+                  className="gd-primary"
+                  title="Generate Visual PDF with embedded dashboard charts"
+                >
+                  <FileText aria-hidden="true" />
+                  {isPublishingPdf ? "Building PDF..." : "Export PDF"}
+                </button>
               </>
             )}
           </div>
         </div>
 
+        {publishNotice && (
+          <div className="mt-3 rounded-xl border border-[#0f766e]/25 bg-[#0f766e]/10 px-3.5 py-2 text-xs font-semibold text-[#0f766e]">
+            {publishNotice}
+          </div>
+        )}
+
         <div className="mt-4 space-y-3">
           <p className="text-[15px] font-medium leading-relaxed text-[var(--gd-ink)]">
             {report?.executive_summary || "Executive narrative is synthesized directly from verified DuckDB queries and statistical tests."}
           </p>
-          {report?.trend_outlook && (
+          {!plainLanguage && report?.trend_outlook && (
             <p className="text-xs leading-relaxed text-[var(--gd-muted)]">
               {report.trend_outlook}
             </p>
           )}
           {report?.precision_highlights && report.precision_highlights.length > 0 && (
-            <div className="grid grid-cols-1 gap-2.5 pt-2 md:grid-cols-3">
+            <ul className="space-y-1.5 pt-1 text-xs leading-relaxed text-[var(--gd-muted)]">
               {report.precision_highlights.slice(0, 3).map((hl, idx) => (
-                <div
-                  key={idx}
-                  className="border-l-2 border-[var(--gd-primary)] pl-3 text-xs leading-relaxed text-[var(--gd-ink)]"
-                >
-                  {hl}
-                </div>
+                <li key={idx} className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--gd-primary)]" aria-hidden="true" />
+                  <span className="text-[var(--gd-ink)]">{hl}</span>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </div>
       </section>
 
-      {/* 2. Single Clean 4-Metric Executive Strip (No nested cards) */}
+      {/* Dismissible Delivery / Share / Schedule Drawer */}
+      {spec?.session_id && actionPanel && (
+        <div className="gd-panel !p-4">
+          <div className="mb-2 flex items-center justify-between border-b border-[var(--gd-line)] pb-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-[var(--gd-muted)]">
+              {actionPanel === "email"
+                ? "Email Executive Report"
+                : actionPanel === "schedule"
+                ? "Automated Schedule"
+                : "Share Read-Only Link"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActionPanel(null)}
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-[var(--gd-line)] text-[var(--gd-muted)] hover:text-[var(--gd-ink)]"
+              aria-label="Close panel"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+          <ReportActionsPanels
+            sessionId={spec.session_id}
+            activeFilters={activeFilters}
+            dateRange={dateRange}
+            reportTitle={report?.title || undefined}
+            openPanel={actionPanel}
+          />
+        </div>
+      )}
+
+      {/* Optional Custom Target Calculator Drawer */}
+      {pacing && showGoalDrawer && (
+        <GoalTrackerWidget
+          kpiName={pacing.kpi_name}
+          currentTotal={pacing.current_total}
+          dailyAvgRate={pacing.daily_avg_rate}
+          recentDailyRate={pacing.recent_daily_rate}
+        />
+      )}
+
+      {/* 2. Clean 4-Metric Headline Strip */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="gd-metric">
           <div className="gd-metric-top">
@@ -3576,15 +3929,15 @@ function ReportView({
         <div className="gd-metric">
           <div className="gd-metric-top">
             <span>{pacing ? "Daily Run-Rate" : secondaryHero?.display_name || "Secondary KPI"}</span>
-            <span className="gd-unit">{pacing ? `${pacing.active_span_days}d span` : secondaryHero?.contract_badge || "METRIC"}</span>
+            <span className="gd-unit">{pacing ? `${pacing.active_span_days}d window` : secondaryHero?.contract_badge || "METRIC"}</span>
           </div>
           <div className="gd-metric-val tabular-nums">
-            {pacing ? `${pacing.daily_avg_rate.toLocaleString()}/d` : secondaryHero?.value_formatted || "—"}
+            {pacing ? fmtRate(pacing.daily_avg_rate) : secondaryHero?.value_formatted || "—"}
           </div>
           <div className="gd-metric-sub">
             {pacing ? (
               <span>
-                7d pace: <b>{pacing.recent_daily_rate.toLocaleString()}/d</b> ({pacing.velocity_pct >= 0 ? "+" : ""}
+                Recent 7d: <b>{fmtRate(pacing.recent_daily_rate)}</b> ({pacing.velocity_pct >= 0 ? "+" : ""}
                 {pacing.velocity_pct}%)
               </span>
             ) : (
@@ -3595,7 +3948,7 @@ function ReportView({
 
         <div className="gd-metric">
           <div className="gd-metric-top">
-            <span>{primaryDim ? `${primaryDim.dimension} Spread` : "Dataset Footprint"}</span>
+            <span>{primaryDim ? `${primaryDim.dimension} Leader` : "Dataset Footprint"}</span>
             <span className="gd-unit">{primaryDim ? "Top vs Weakest" : "Scope"}</span>
           </div>
           <div className="gd-metric-val truncate">
@@ -3603,44 +3956,218 @@ function ReportView({
           </div>
           <div className="gd-metric-sub truncate">
             {primaryDim
-              ? `Leads ${primaryDim.strongest.share_pct}% · Weakest: ${primaryDim.weakest.segment} (${primaryDim.weakest.share_pct}%)`
+              ? `${primaryDim.strongest.share_pct}% share · Lowest: ${primaryDim.weakest.segment} (${primaryDim.weakest.share_pct}%)`
               : `${spec?.total_rows.toLocaleString() || 0} rows analyzed`}
           </div>
         </div>
 
         <div className="gd-metric">
           <div className="gd-metric-top">
-            <span>{extremes?.highest_sold_item ? "Highest Sold" : "Integrity Confidence"}</span>
-            <span className="gd-unit">{extremes?.highest_sold_item?.dimension || "Trust Gate"}</span>
+            <span>{extremes?.highest_sold_item ? "Top Volume Item" : "Integrity Gate"}</span>
+            <span className="gd-unit">{extremes?.highest_sold_item?.dimension || "Verification"}</span>
           </div>
           <div className="gd-metric-val truncate">
             {extremes?.highest_sold_item ? extremes.highest_sold_item.item : `${confPct}%`}
           </div>
           <div className="gd-metric-sub">
             {extremes?.highest_sold_item
-              ? `${extremes.highest_sold_item.volume.toLocaleString()} ${extremes.highest_sold_item.volume_col.replace(/_/g, " ")}`
-              : spec?.is_autonomous
+              ? `${Math.round(extremes.highest_sold_item.volume).toLocaleString()} ${extremes.highest_sold_item.volume_col.replace(/_/g, " ")}`
+              : isVerifiedClean
               ? "All audit contracts passed"
-              : "Open HITL flags present"}
+              : `${openChecksCount} check(s) require review`}
           </div>
         </div>
       </div>
 
-      {/* 3. Asymmetric Editorial Report (Left) + Sticky Interactive Advisor (Right) */}
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-        <div className="space-y-4 lg:col-span-7">
-          {pacing && (
-            <GoalTrackerWidget
-              kpiName={pacing.kpi_name}
-              currentTotal={pacing.current_total}
-              dailyAvgRate={pacing.daily_avg_rate}
-              recentDailyRate={pacing.recent_daily_rate}
-            />
+      {/* 3. Decisions-First Body (Centered Document, or 8/4 Split when Copilot opened) */}
+      <div className={copilotOpen ? "grid grid-cols-1 items-start gap-5 lg:grid-cols-12" : "space-y-5"}>
+        <div className={copilotOpen ? "space-y-5 lg:col-span-8" : "space-y-5"}>
+          {/* Recommended Decisions First */}
+          {recs.length > 0 && (
+            <Panel
+              title="Recommended Decisions"
+              subtitle="Prioritized actions grounded in data checks and measured drivers"
+            >
+              <div className="divide-y divide-[var(--gd-line)]">
+                {recs.map((r, idx) => {
+                  const p = String(r.priority || "P1").toUpperCase();
+                  const badgeTone =
+                    p === "P0"
+                      ? "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30"
+                      : p === "P1"
+                      ? "bg-[var(--gd-inner)] text-[var(--gd-ink)] border-[var(--gd-line)]"
+                      : "bg-[var(--gd-inner)] text-[var(--gd-muted)] border-[var(--gd-line)]";
+                  const pLabel = p === "P0" ? "CRITICAL · P0" : p === "P1" ? "HIGH · P1" : p;
+                  return (
+                    <div key={`${r.priority}-${idx}`} className={idx === 0 ? "flex gap-3 pb-3.5 text-xs" : "flex gap-3 py-3.5 text-xs"}>
+                      <span className={`mt-0.5 h-fit shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${badgeTone}`}>
+                        {pLabel}
+                      </span>
+                      <div className="min-w-0 space-y-1">
+                        <div className="font-bold text-[var(--gd-ink)]">{r.title}</div>
+                        <p className="leading-relaxed text-[var(--gd-muted)]">{r.rationale}</p>
+                        <div className="text-[11px] text-[var(--gd-muted)]">
+                          <span className="font-semibold text-[var(--gd-ink)]">Impact:</span> {r.expected_impact}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </Panel>
           )}
 
-          {/* KPI Scorecard Table */}
+          {/* Key Findings (Top 3 by default; progressive disclosure for full evidence & stats) */}
+          {findings.length > 0 && (
+            <Panel
+              title="Key Analytical Findings"
+              subtitle={`Showing ${visibleFindings.length} of ${findings.length} evidence-backed finding(s)`}
+              action={
+                findings.length > 3 || tests.length > 0 || Boolean(reg) ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllFindings((s) => !s)}
+                    className="cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-3 py-1 text-[11px] font-semibold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
+                  >
+                    {showAllFindings ? "Show summary only" : `View all evidence (${findings.length})`}
+                  </button>
+                ) : undefined
+              }
+            >
+              <div className="divide-y divide-[var(--gd-line)]">
+                {visibleFindings.map((f, idx) => (
+                  <div key={f.finding_id} className={idx === 0 ? "pb-3.5" : "py-3.5"}>
+                    <div className="flex flex-wrap items-start justify-between gap-2 text-xs">
+                      <strong className="text-[var(--gd-ink)]">
+                        {idx + 1}. {f.title}
+                      </strong>
+                      <div className="flex items-center gap-1.5">
+                        {f.n_samples && (
+                          <span className="rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--gd-muted)]">
+                            n={f.n_samples.toLocaleString()}
+                          </span>
+                        )}
+                        <StatusPill status={f.is_significant ? "Verified" : "Needs review"} />
+                        {onShowReceipt && f.receipt && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onShowReceipt({
+                                title: f.title,
+                                valueFormatted: f.is_significant ? "Verified Finding" : "Qualified Finding",
+                                badge: f.category,
+                                provenance: f.receipt,
+                              })
+                            }
+                            className="cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-2 py-0.5 text-[10px] font-bold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
+                          >
+                            Receipt
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--gd-muted)]">
+                      {plainLanguage ? f.plain_summary || f.evidence : f.evidence}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {(showAllFindings || !plainLanguage) && (tests.length > 0 || reg) && (
+                <div className="mt-4 space-y-4 border-t border-[var(--gd-line)] pt-4 text-xs">
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--gd-muted)]">
+                    Statistical Verification ({tests.length} hypothesis test(s){reg ? ` · OLS R²=${reg.r_squared.toFixed(2)}` : ""})
+                  </div>
+                  {tests.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-[var(--gd-line)] text-[10px] font-bold uppercase tracking-wider text-[var(--gd-muted)]">
+                            <th className="py-1.5 pr-3">Comparison</th>
+                            <th className="py-1.5 pr-3">Test</th>
+                            <th className="py-1.5 pr-3 text-right">Effect</th>
+                            <th className="py-1.5 pr-3 text-right">p-value</th>
+                            <th className="py-1.5 text-right">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--gd-line)]">
+                          {tests.map((t) => (
+                            <tr key={`${t.group_col}-${t.value_col}`}>
+                              <td className="py-2 pr-3 font-semibold text-[var(--gd-ink)]">
+                                {t.value_col} × {t.group_col}
+                              </td>
+                              <td className="py-2 pr-3 text-[var(--gd-muted)]">{t.test_name}</td>
+                              <td className="py-2 pr-3 text-right tabular-nums text-[var(--gd-muted)]">
+                                {t.effect_label}={t.effect_size.toFixed(2)}
+                              </td>
+                              <td className="py-2 pr-3 text-right tabular-nums text-[var(--gd-ink)]">
+                                {t.p_value.toFixed(4)}
+                              </td>
+                              <td className="py-2 text-right">
+                                <StatusPill status={t.is_significant ? "Verified" : "Pending"} />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {reg && (
+                    <div className="border-t border-[var(--gd-line)] pt-3">
+                      <div className="mb-2 flex items-center justify-between text-xs">
+                        <strong className="text-[var(--gd-ink)]">Likely Drivers (OLS Regression) → {reg.target_col}</strong>
+                        <span className="font-semibold tabular-nums text-[var(--gd-muted)]">
+                          R² = {reg.r_squared.toFixed(2)} (n={reg.n_obs})
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {reg.drivers.slice(0, 5).map((d) => {
+                          const pct = Math.min(100, Math.round(Math.abs(d.standardized_beta) * 100));
+                          return (
+                            <div key={d.feature} className="space-y-1 text-[11px]">
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-[var(--gd-ink)]">{d.feature}</span>
+                                <span className="tabular-nums text-[var(--gd-muted)]">
+                                  β={d.standardized_beta >= 0 ? "+" : ""}
+                                  {d.standardized_beta.toFixed(2)} · r={d.pearson_r >= 0 ? "+" : ""}
+                                  {d.pearson_r.toFixed(2)}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--gd-inner)]">
+                                <div
+                                  className="h-full rounded-full bg-[var(--gd-primary)]"
+                                  style={{ width: `${Math.max(6, pct)}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Panel>
+          )}
+
+          {/* Clean KPI Scorecard Table (Source once in subtitle, empty Change/Baseline auto-hidden) */}
           {kpiRows.length > 0 && (
-            <Panel title="KPI Scorecard" subtitle="Verified metric contracts across session tables">
+            <Panel
+              title="KPI Scorecard"
+              subtitle={`Verified metric contracts${sourceTables.length ? ` · Source: ${sourceTables.join(", ")}` : ""}`}
+              action={
+                kpiRows.length > 5 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllKpis((s) => !s)}
+                    className="cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-3 py-1 text-[11px] font-semibold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
+                  >
+                    {showAllKpis ? "Show top 5" : `Show all ${kpiRows.length}`}
+                  </button>
+                ) : undefined
+              }
+            >
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
@@ -3648,45 +4175,46 @@ function ReportView({
                       <th className="py-2 pr-3">Metric</th>
                       <th className="py-2 pr-3">Rule</th>
                       <th className="py-2 pr-3 text-right">Current</th>
-                      <th className="py-2 pr-3 text-right">Change</th>
-                      <th className="py-2 pr-3 text-right">Baseline</th>
+                      {hasKpiDeltas && <th className="py-2 pr-3 text-right">Change</th>}
+                      {hasKpiDeltas && <th className="py-2 pr-3 text-right">Baseline</th>}
                       {onShowMath && <th className="py-2 text-right">Proof</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--gd-line)]">
-                    {kpiRows.map((k) => {
+                    {visibleKpiRows.map((k) => {
                       const matchedKpi = spec?.hero_kpis?.find(
                         (h) => h.display_name === k.name || h.kpi_name === k.name
                       );
                       return (
                         <tr key={`${k.table}-${k.name}`} className="hover:bg-[var(--gd-inner)]/60">
+                          <td className="py-2.5 pr-3 font-semibold text-[var(--gd-ink)]">{k.name}</td>
                           <td className="py-2.5 pr-3">
-                            <div className="font-semibold text-[var(--gd-ink)]">{k.name}</div>
-                            <div className="text-[10.5px] text-[var(--gd-muted)]">{k.table}</div>
-                          </td>
-                          <td className="py-2.5 pr-3">
-                            <span className="rounded-md bg-[var(--gd-inner)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--gd-muted)]">
+                            <span className="whitespace-nowrap rounded-md bg-[var(--gd-inner)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--gd-muted)]">
                               {k.contract}
                             </span>
                           </td>
                           <td className="py-2.5 pr-3 text-right font-bold tabular-nums text-[var(--gd-ink)]">
                             {k.value}
                           </td>
-                          <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--gd-muted)]">
-                            {k.delta}
-                          </td>
-                          <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--gd-muted)]">
-                            {k.comparison}
-                          </td>
+                          {hasKpiDeltas && (
+                            <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--gd-muted)]">
+                              {k.delta}
+                            </td>
+                          )}
+                          {hasKpiDeltas && (
+                            <td className="py-2.5 pr-3 text-right tabular-nums text-[var(--gd-muted)]">
+                              {k.comparison}
+                            </td>
+                          )}
                           {onShowMath && (
                             <td className="py-2.5 text-right">
                               {matchedKpi ? (
                                 <button
                                   type="button"
                                   onClick={() => onShowMath(matchedKpi)}
-                                  className="cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-2 py-0.5 text-[10px] font-bold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
+                                  className="cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-2.5 py-0.5 text-[10px] font-bold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
                                 >
-                                  Math
+                                  Receipt
                                 </button>
                               ) : (
                                 <span className="text-[10px] text-[var(--gd-muted)]">—</span>
@@ -3701,174 +4229,35 @@ function ReportView({
               </div>
             </Panel>
           )}
-
-          {/* Root-Cause Findings & Recommendations */}
-          <Panel
-            title="Likely Drivers & Recommended Decisions"
-            subtitle={`${findings.length} evidence finding(s) · ${recs.length} action item(s) (associations verified, not causal proof)`}
-          >
-            <div className="space-y-4">
-              {findings.length > 0 && (
-                <div className="divide-y divide-[var(--gd-line)]">
-                  {findings.map((f, idx) => (
-                    <div key={f.finding_id} className={idx === 0 ? "pb-3" : "py-3"}>
-                      <div className="flex items-start justify-between gap-2 text-xs">
-                        <strong className="text-[var(--gd-ink)]">
-                          {idx + 1}. {f.title}
-                        </strong>
-                        <div className="flex items-center gap-1.5">
-                          {f.n_samples && (
-                            <span className="rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--gd-muted)]">
-                              n={f.n_samples}
-                            </span>
-                          )}
-                          <StatusPill status={f.is_significant ? "Verified" : "Needs review"} />
-                        </div>
-                      </div>
-                      <p className="mt-1 text-xs leading-relaxed text-[var(--gd-muted)]">
-                        {plainLanguage ? f.plain_summary || f.evidence : f.evidence}
-                      </p>
-                      {plainLanguage && f.evidence !== (f.plain_summary || f.evidence) && (
-                        <details className="mt-1 text-[11px] text-[var(--gd-muted)]">
-                          <summary className="cursor-pointer font-semibold hover:text-[var(--gd-ink)]">
-                            Technical evidence &amp; metrics
-                          </summary>
-                          <p className="mt-1">{f.evidence}</p>
-                        </details>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {recs.length > 0 && (
-                <div className="border-t border-[var(--gd-line)] pt-4">
-                  <div className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-[var(--gd-muted)]">
-                    Prioritized Decisions
-                  </div>
-                  <div className="space-y-3">
-                    {recs.map((r, idx) => (
-                      <div key={`${r.priority}-${idx}`} className="flex gap-3 text-xs">
-                        <span className="mt-0.5 h-fit shrink-0 rounded-full bg-[var(--gd-primary)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--gd-primary-ink)]">
-                          {r.priority}
-                        </span>
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="font-bold text-[var(--gd-ink)]">{r.title}</div>
-                          <p className="leading-relaxed text-[var(--gd-muted)]">{r.rationale}</p>
-                          <div className="text-[11px] text-[var(--gd-muted)]">
-                            <b>Impact:</b> {r.expected_impact} · <b>Assumption:</b> {r.assumption}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </Panel>
-
-          {/* Statistical Verification Appendix (collapsible in Plain Language mode) */}
-          {(tests.length > 0 || reg) && (
-            <details
-              open={!plainLanguage}
-              className="rounded-2xl border border-[var(--gd-line)] bg-[var(--gd-card)] p-4 text-xs"
-            >
-              <summary className="cursor-pointer select-none font-bold text-[var(--gd-ink)]">
-                Statistical Evidence Appendix ({tests.length} significance test(s){reg ? ` · Likely drivers model R²=${reg.r_squared.toFixed(2)}` : ""})
-              </summary>
-              <div className="mt-3 space-y-4">
-                {tests.length > 0 && (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead>
-                        <tr className="border-b border-[var(--gd-line)] text-[10px] font-bold uppercase tracking-wider text-[var(--gd-muted)]">
-                          <th className="py-1.5 pr-3">Comparison</th>
-                          <th className="py-1.5 pr-3">Test</th>
-                          <th className="py-1.5 pr-3 text-right">Effect</th>
-                          <th className="py-1.5 pr-3 text-right">p-value</th>
-                          <th className="py-1.5 text-right">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--gd-line)]">
-                        {tests.map((t) => (
-                          <tr key={`${t.group_col}-${t.value_col}`}>
-                            <td className="py-2 pr-3 font-semibold text-[var(--gd-ink)]">
-                              {t.value_col} × {t.group_col}
-                            </td>
-                            <td className="py-2 pr-3 text-[var(--gd-muted)]">{t.test_name}</td>
-                            <td className="py-2 pr-3 text-right tabular-nums text-[var(--gd-muted)]">
-                              {t.effect_label}={t.effect_size.toFixed(2)}
-                            </td>
-                            <td className="py-2 pr-3 text-right tabular-nums text-[var(--gd-ink)]">
-                              {t.p_value.toFixed(4)}
-                            </td>
-                            <td className="py-2 text-right">
-                              <StatusPill status={t.is_significant ? "Verified" : "Pending"} />
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {reg && (
-                  <div className="border-t border-[var(--gd-line)] pt-3">
-                    <div className="mb-2 flex items-center justify-between text-xs">
-                      <strong className="text-[var(--gd-ink)]">Likely Drivers (OLS Regression) → {reg.target_col}</strong>
-                      <span className="font-semibold tabular-nums text-[var(--gd-muted)]">
-                        R² = {reg.r_squared.toFixed(2)} (n={reg.n_obs})
-                      </span>
-                    </div>
-                    <div className="space-y-2">
-                      {reg.drivers.slice(0, 5).map((d) => {
-                        const pct = Math.min(100, Math.round(Math.abs(d.standardized_beta) * 100));
-                        return (
-                          <div key={d.feature} className="space-y-1 text-[11px]">
-                            <div className="flex items-center justify-between">
-                              <span className="font-semibold text-[var(--gd-ink)]">{d.feature}</span>
-                              <span className="tabular-nums text-[var(--gd-muted)]">
-                                β={d.standardized_beta >= 0 ? "+" : ""}
-                                {d.standardized_beta.toFixed(2)} · r={d.pearson_r >= 0 ? "+" : ""}
-                                {d.pearson_r.toFixed(2)}
-                              </span>
-                            </div>
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--gd-inner)]">
-                              <div
-                                className="h-full rounded-full bg-[var(--gd-primary)]"
-                                style={{ width: `${Math.max(6, pct)}%` }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            </details>
-          )}
         </div>
 
-        {/* Sticky Interactive Report Advisor */}
-        <aside className="border-t border-dashed border-[#4f46e5]/25 pt-4 lg:sticky lg:top-6 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0">
-          <div className="mb-2 flex items-center justify-between px-1 text-[10px] font-extrabold uppercase tracking-wider text-[#4f46e5] dark:text-[#818cf8]">
-            <span>Interactive AI Copilot</span>
-            <span className="font-semibold text-[var(--gd-muted)]">Interrogate This Report</span>
-          </div>
-          <ReportAdvisorPanel
-            spec={spec}
-            turns={turns}
-            activeContext={activeContext}
-            prefilledQuestion={prefilledQuestion}
-            onClearPrefill={onClearPrefill}
-            onClearFocus={onClearFocus}
-            onSendFeedback={onSendFeedback}
-            onAddTurn={onAddTurn}
-            onAskAnalyst={onAskAnalyst}
-            compact
-          />
-        </aside>
+        {/* On-Demand Sticky Interactive Copilot Rail */}
+        {copilotOpen && (
+          <aside className="border-t border-dashed border-[#0f766e]/25 pt-4 lg:sticky lg:top-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0">
+            <div className="mb-2 flex items-center justify-between px-1 text-[10px] font-extrabold uppercase tracking-wider text-[#0f766e] dark:text-[#14b8a6]">
+              <span>Interactive AI Copilot</span>
+              <button
+                type="button"
+                onClick={() => setCopilotOpen(false)}
+                className="cursor-pointer font-semibold text-[var(--gd-muted)] hover:text-[var(--gd-ink)]"
+              >
+                Close ×
+              </button>
+            </div>
+            <ReportAdvisorPanel
+              spec={spec}
+              turns={turns}
+              activeContext={activeContext}
+              prefilledQuestion={prefilledQuestion}
+              onClearPrefill={onClearPrefill}
+              onClearFocus={onClearFocus}
+              onSendFeedback={onSendFeedback}
+              onAddTurn={onAddTurn}
+              onAskAnalyst={onAskAnalyst}
+              compact
+            />
+          </aside>
+        )}
       </div>
     </div>
   );
@@ -3978,17 +4367,39 @@ function WorkbenchView({
             : "Multi-stage analytical execution graph"
         }
         action={
-          onUndoRepair && versionCount > 0 ? (
-            <button
-              type="button"
-              disabled={isMutating}
-              onClick={() => void onUndoRepair()}
-              className="gd-secondary"
-            >
-              <RotateCcw aria-hidden="true" />
-              Undo Last Repair ({versionCount})
-            </button>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            {spec?.session_id && (
+              <>
+                <a
+                  href={`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/session/${spec.session_id}/contracts/export?format=dbt`}
+                  download
+                  className="gd-secondary"
+                >
+                  <Download aria-hidden="true" />
+                  dbt schema.yml
+                </a>
+                <a
+                  href={`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/session/${spec.session_id}/contracts/export?format=semantic`}
+                  download
+                  className="gd-secondary"
+                >
+                  <Download aria-hidden="true" />
+                  Semantic YAML
+                </a>
+              </>
+            )}
+            {onUndoRepair && versionCount > 0 && (
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={() => void onUndoRepair()}
+                className="gd-secondary"
+              >
+                <RotateCcw aria-hidden="true" />
+                Undo Last Repair ({versionCount})
+              </button>
+            )}
+          </div>
         }
       >
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -4134,7 +4545,7 @@ function WorkbenchView({
           subtitle="Override auto-detected semantic roles, aggregations (SUM/MEAN/LAST), or add custom KPIs — saved to Schema Memory"
         >
           {overrideStatus && (
-            <div className="mb-3 rounded-xl border border-[#4f46e5]/30 bg-[#4f46e5]/8 px-3 py-2 text-xs font-semibold text-[#4338ca] dark:text-[#a5b4fc]">
+            <div className="mb-3 rounded-xl border border-[#0f766e]/30 bg-[#0f766e]/8 px-3 py-2 text-xs font-semibold text-[#115e59] dark:text-[#5eead4]">
               {overrideStatus}
             </div>
           )}
@@ -4367,10 +4778,10 @@ const views = [
   {
     id: "command",
     label: "Command Center",
-    short: "Command",
+    short: "Overview",
     icon: LayoutDashboard,
     description: "Verified KPIs, Kitagawa drivers, and integrity confidence.",
-    prompt: "Ask SYNTRA: What drove our latest variance?",
+    prompt: "Ask Verified: What drove our latest variance?",
   },
   {
     id: "trends",
@@ -4378,7 +4789,7 @@ const views = [
     short: "Trends",
     icon: TrendingUp,
     description: "Time-series trajectory, forecasts, and segment mix.",
-    prompt: "Ask SYNTRA: Show forecast vs actuals and mix shift.",
+    prompt: "Ask Verified: Show forecast vs actuals and mix shift.",
   },
   {
     id: "metrics",
@@ -4386,15 +4797,7 @@ const views = [
     short: "Visuals",
     icon: BarChart3,
     description: "Interactive ECharts deck, Pareto bars, and anomaly spikes.",
-    prompt: "Ask SYNTRA: Which segment had Z-score spikes?",
-  },
-  {
-    id: "operations",
-    label: "Integrity & Data",
-    short: "Integrity",
-    icon: BriefcaseBusiness,
-    description: "HITL repairs, join topology, and virtualized raw inspector.",
-    prompt: "Ask SYNTRA: Inspect flagged rows and table joins.",
+    prompt: "Ask Verified: Which segment had Z-score spikes?",
   },
   {
     id: "report",
@@ -4402,15 +4805,7 @@ const views = [
     short: "Report",
     icon: FileText,
     description: "Grounded findings, statistical evidence, and recommendations.",
-    prompt: "Ask SYNTRA: Summarize executive findings & next actions.",
-  },
-  {
-    id: "workbench",
-    label: "Advanced & Editor",
-    short: "Advanced",
-    icon: BookOpen,
-    description: "Schema & KPI editor, statistical tests, and execution ledger.",
-    prompt: "Ask SYNTRA: Show data dictionary and analytical ledger.",
+    prompt: "Ask Verified: Summarize executive findings & next actions.",
   },
 ] as const;
 
@@ -4612,7 +5007,7 @@ function CommandAnalystDialog({
     <Dialog title={`${workspaceName} AI Command & Analyst`} close={close}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold opacity-80">
-          <MessageSquareCode className="h-4 w-4 text-[#4f46e5]" />
+          <MessageSquareCode className="h-4 w-4 text-[#0f766e]" />
           DuckDB SQL + Code Sandbox
         </span>
         <select
@@ -4666,7 +5061,7 @@ function CommandAnalystDialog({
               key={`${turn.question}-${idx}`}
               className="space-y-2 rounded-xl border border-black/10 bg-black/5 p-3 text-xs dark:border-white/10 dark:bg-white/5"
             >
-              <div className="font-bold text-[#4f46e5] dark:text-[#818cf8]">You: {turn.question}</div>
+              <div className="font-bold text-[#0f766e] dark:text-[#14b8a6]">You: {turn.question}</div>
               <AdvisorMessageBody turn={turn} onSendFeedback={onSendFeedback} />
             </div>
           ))}
@@ -4696,14 +5091,23 @@ function CommandAnalystDialog({
   );
 }
 
-type Modal = "search" | "notifications" | { cardId: string } | { mathKpi: HeroKPI } | null;
+type Modal =
+  | "search"
+  | "notifications"
+  | { cardId: string }
+  | { mathKpi: HeroKPI }
+  | { receipt: ReceiptModalTarget }
+  | null;
 
 export function GlassyDashboard({
   backgroundImage,
-  workspaceName = "SYNTRA",
+  workspaceName = "Verified",
   panelFrost = 14,
   initialTheme = "light",
   spec,
+  benchmark = null,
+  authUser = null,
+  onOpenAccount,
   partialKpis = [],
   partialHitl = [],
   schemaJoins = [],
@@ -4714,6 +5118,8 @@ export function GlassyDashboard({
   persistedTurns,
   onSendFeedback,
   onResolveHitl,
+  onResolveSafeFormatting,
+  onRepairAll,
   onPreviewRepair,
   onUndoRepair,
   onOverrideSchema,
@@ -4742,7 +5148,18 @@ export function GlassyDashboard({
     await onPeriodSlice(startDate, spec.date_max);
   };
   const [modal, setModal] = useState<Modal>(null);
+  const [drawer, setDrawer] = useState<DrawerKind>(null);
+  const [autoCleanDismissed, setAutoCleanDismissed] = useState(false);
   const [readNotices, setReadNotices] = useState(false);
+
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDrawer(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer]);
   const [hitlChoice, setHitlChoice] = useState<string>("");
   const [repairPreview, setRepairPreview] = useState<RepairPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -5044,6 +5461,28 @@ export function GlassyDashboard({
       ? modal.mathKpi
       : undefined;
 
+  const activeReceipt: ReceiptModalTarget | null =
+    typeof modal === "object" && modal && "receipt" in modal
+      ? modal.receipt
+      : activeMathKpi
+      ? {
+          title: activeMathKpi.display_name,
+          valueFormatted: activeMathKpi.value_formatted,
+          badge: `${activeMathKpi.contract_badge} · ${activeMathKpi.table_name}`,
+          provenance: activeMathKpi.math_provenance,
+        }
+      : null;
+
+  const openKpiReceipt = (kpi: HeroKPI) =>
+    setModal({
+      receipt: {
+        title: kpi.display_name,
+        valueFormatted: kpi.value_formatted,
+        badge: `${kpi.contract_badge} · ${kpi.table_name}`,
+        provenance: kpi.math_provenance,
+      },
+    });
+
   const downloadTrendsCsv = () => {
     const traj = spec?.charts?.find((c) => c.chart_type === "trajectory_forecast");
     if (!traj) return;
@@ -5122,17 +5561,16 @@ export function GlassyDashboard({
     () =>
       ({
         "--gd-panel-frost": `${Math.max(0, Math.min(36, panelFrost))}px`,
-        ...(theme === "light"
+        ...(theme === "light" && brandOverride?.themeId
           ? {
               "--gd-primary": brandPersona.palette.accentHex,
               "--gd-coral": brandPersona.palette.accentHex,
               "--gd-teal": brandPersona.palette.accentHex,
               "--gd-focus": brandPersona.palette.accentHex,
-              background: `radial-gradient(ellipse 65% 55% at 15% 12%, ${brandPersona.palette.bgTintLight}, transparent 65%), linear-gradient(180deg, #f8f6ef 0%, #f1ede4 100%)`,
             }
           : {}),
       }) as CSSProperties,
-    [panelFrost, theme, brandPersona]
+    [panelFrost, theme, brandPersona, brandOverride?.themeId]
   );
 
   return (
@@ -5152,7 +5590,10 @@ export function GlassyDashboard({
             <span
               className="gd-logo"
               aria-hidden="true"
-              style={{ background: brandPersona.palette.accentHex, color: "#ffffff" }}
+              style={{
+                background: brandOverride?.themeId ? brandPersona.palette.accentHex : "var(--gd-coral)",
+                color: "#ffffff",
+              }}
             >
               <CrestIcon kind={brandPersona.crestIcon} className="h-4 w-4" />
             </span>
@@ -5176,6 +5617,53 @@ export function GlassyDashboard({
           </button>
 
           <div className="gd-top-actions">
+            {spec && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setDrawer((d) => (d === "repairs" ? null : "repairs"))}
+                  className={`inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-bold transition ${
+                    unresolvedCount > 0
+                      ? "border-amber-500/40 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                      : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
+                  }`}
+                  title={
+                    unresolvedCount > 0
+                      ? `${unresolvedCount} open data check(s) require review`
+                      : "Inspect data quality, table joins & repairs"
+                  }
+                >
+                  {unresolvedCount > 0 ? (
+                    <TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{unresolvedCount > 0 ? `Repairs (${unresolvedCount})` : "Data Clean"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDrawer((d) => (d === "schema" ? null : "schema"))}
+                  className="gd-icon-button"
+                  aria-label="Open Schema Editor & Engine Diagnostics"
+                  title="Schema Editor, Custom KPIs & Execution Ledger"
+                >
+                  <SlidersHorizontal aria-hidden="true" />
+                </button>
+              </>
+            )}
+            {onOpenAccount && (
+              <button
+                type="button"
+                onClick={onOpenAccount}
+                className="gd-home-button"
+                aria-label="Open account and workspaces"
+                title="Account & Saved Workspaces"
+              >
+                <UserCheck aria-hidden="true" />
+                <span className="max-w-[84px] truncate">{authUser ? authUser.display_name : "Account"}</span>
+              </button>
+            )}
             <Link
               href="/"
               className="gd-home-button"
@@ -5183,7 +5671,7 @@ export function GlassyDashboard({
               title="Back to Home"
             >
               <Home aria-hidden="true" />
-              <span>Home</span>
+              <span className="hidden sm:inline">Home</span>
             </Link>
             <button
               title={theme === "light" ? "Switch to dark glass theme" : "Switch to light paper theme"}
@@ -5193,18 +5681,6 @@ export function GlassyDashboard({
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
             >
               {theme === "light" ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}
-            </button>
-            <button
-              type="button"
-              className="gd-icon-button gd-notices"
-              aria-label="HITL Integrity Notifications"
-              onClick={() => {
-                setReadNotices(true);
-                setModal("notifications");
-              }}
-            >
-              <Bell aria-hidden="true" />
-              {!readNotices && unresolvedCount > 0 && <i aria-hidden="true" />}
             </button>
           </div>
         </header>
@@ -5219,8 +5695,7 @@ export function GlassyDashboard({
                   <p>{current.description}</p>
                 </div>
                 <div className="gd-view-actions">
-                  {view !== "operations" && (
-                    spec?.date_max ? (
+                  {(spec?.date_max ? (
                       <div className="gd-period" role="group" aria-label="Reporting window">
                         {periods.map((item) => {
                           const disabled = item !== "All" && isMutating;
@@ -5290,13 +5765,7 @@ export function GlassyDashboard({
                   <button
                     type="button"
                     className="gd-primary gd-export"
-                    onClick={
-                      view === "operations"
-                        ? downloadGovernanceCsv
-                        : view === "trends"
-                        ? downloadTrendsCsv
-                        : downloadKpisCsv
-                    }
+                    onClick={view === "trends" ? downloadTrendsCsv : downloadKpisCsv}
                   >
                     <ArrowDownToLine aria-hidden="true" />
                     Export CSV
@@ -5305,23 +5774,69 @@ export function GlassyDashboard({
               </header>
 
               {spec?.ingest_warnings && spec.ingest_warnings.length > 0 && (
-                <div className="mb-3 rounded-2xl border border-amber-500/35 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
-                  <strong>Ingestion Quality Notice:</strong> {spec.ingest_warnings.join(" · ")}
+                <div className="mb-3 rounded-xl border border-amber-200 border-l-4 border-l-amber-500 bg-white px-4 py-2.5 text-xs text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-amber-800/60 dark:border-l-amber-500 dark:bg-zinc-900 dark:text-amber-100">
+                  <strong className="font-semibold text-amber-800 dark:text-amber-300">Ingestion Quality Notice:</strong> {spec.ingest_warnings.join(" · ")}
                 </div>
               )}
 
               {spec?.learned_contracts_applied && spec.learned_contracts_applied.length > 0 && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-500/30 bg-indigo-50/85 px-4 py-2 text-xs text-indigo-950 dark:bg-indigo-950/40 dark:text-indigo-100">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200 border-l-4 border-l-teal-600 bg-white px-4 py-2 text-xs text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-teal-800/60 dark:border-l-teal-500 dark:bg-zinc-900 dark:text-teal-100">
                   <span>
-                    <strong>SchemaMemory Transparency:</strong> {spec.learned_contracts_applied.length} saved contract rule(s) auto-applied from prior approvals.
+                    <strong className="font-semibold text-teal-800 dark:text-teal-300">SchemaMemory Transparency:</strong> {spec.learned_contracts_applied.length} saved contract rule(s) auto-applied from prior approvals.
                   </span>
                   <button
                     type="button"
-                    onClick={() => selectView("workbench")}
-                    className="cursor-pointer rounded-full border border-indigo-500/35 bg-white/80 px-2.5 py-0.5 text-[11px] font-bold text-indigo-900 hover:bg-white dark:bg-indigo-900/50 dark:text-indigo-100"
+                    onClick={() => setDrawer("schema")}
+                    className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:border-teal-600 hover:text-teal-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                   >
                     Inspect Rules →
                   </button>
+                </div>
+              )}
+
+              {spec?.auto_cleaned_checks && spec.auto_cleaned_checks.length > 0 && !autoCleanDismissed && (
+                <div
+                  role="status"
+                  className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 border-l-4 border-l-emerald-600 bg-white px-4 py-2 text-xs text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-emerald-800/60 dark:border-l-emerald-500 dark:bg-zinc-900 dark:text-emerald-100"
+                >
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span>
+                      <strong className="font-semibold text-emerald-800 dark:text-emerald-300">
+                        Auto-cleaned {spec.auto_cleaned_checks.length} safe formatting issue(s)
+                      </strong>{" "}
+                      ({spec.auto_cleaned_checks.slice(0, 2).join("; ")}
+                      {spec.auto_cleaned_checks.length > 2 ? ` +${spec.auto_cleaned_checks.length - 2} more` : ""})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDrawer("repairs")}
+                      className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:border-teal-600 hover:text-teal-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                    >
+                      Inspect
+                    </button>
+                    {onUndoRepair && (
+                      <button
+                        type="button"
+                        disabled={isMutating}
+                        onClick={() => void onUndoRepair()}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-emerald-600/35 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 dark:bg-emerald-950/60 dark:text-emerald-200"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Undo
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Dismiss auto-clean notification"
+                      onClick={() => setAutoCleanDismissed(true)}
+                      className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -5350,24 +5865,37 @@ export function GlassyDashboard({
                 </div>
               )}
 
-              {(unresolvedCount > 0 || (spec && !spec.is_autonomous)) && view !== "operations" && (
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/35 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
+              {(unresolvedCount > 0 || (spec && !spec.is_autonomous)) && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 border-l-4 border-l-amber-500 bg-white px-4 py-2.5 text-xs text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-amber-800/60 dark:border-l-amber-500 dark:bg-zinc-900 dark:text-amber-100">
                   <div className="flex items-center gap-2.5">
                     <TriangleAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                     <span>
-                      <strong>Unreconciled Data Notice:</strong>{" "}
+                      <strong className="font-semibold text-amber-800 dark:text-amber-300">Unreconciled Data Notice:</strong>{" "}
                       {unresolvedCount > 0
                         ? `${unresolvedCount} open data-quality check(s) (${displayedHitl.find((c) => !c.resolved)?.title ?? "Review required"}). Totals reflect raw records until repaired.`
                         : `Confidence is ${Math.round((spec?.confidence_score ?? confidenceScore ?? 0) * 100)}% (below autonomous 85% gate).`}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => selectView("operations")}
-                    className="cursor-pointer rounded-full border border-amber-600/35 bg-white/85 px-3 py-1 text-[11px] font-bold text-amber-900 transition-colors hover:bg-white dark:bg-amber-900/50 dark:text-amber-100"
-                  >
-                    Review &amp; Repair →
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onRepairAll && unresolvedCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={isMutating}
+                        onClick={() => void onRepairAll("all_recommended")}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-teal-700 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-teal-800 disabled:opacity-50"
+                      >
+                        {isMutating ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                        Repair All ({unresolvedCount})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setDrawer("repairs")}
+                      className="cursor-pointer rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-semibold text-slate-800 transition-colors hover:border-teal-600 hover:text-teal-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                    >
+                      Review &amp; Repair →
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -5460,6 +5988,7 @@ export function GlassyDashboard({
                   joins={displayedJoins}
                   currentView={view}
                   onNavigate={selectView}
+                  onOpenDrawer={setDrawer}
                 />
               )}
 
@@ -5480,8 +6009,10 @@ export function GlassyDashboard({
                     activeFilters={activeFilters}
                     onSlice={onSliceDashboard}
                     open={selectView}
+                    onOpenDrawer={setDrawer}
                     onAskKpi={askAboutKpi}
-                    onShowMath={(kpi) => setModal({ mathKpi: kpi })}
+                    onShowMath={openKpiReceipt}
+                    onShowReceipt={(r) => setModal({ receipt: r })}
                     isMutating={isMutating}
                     executiveMode={executiveMode}
                     onReviewAiProposal={onReviewAiProposal}
@@ -5497,6 +6028,7 @@ export function GlassyDashboard({
                     activeFilters={activeFilters}
                     download={downloadTrendsCsv}
                     onSlice={onSliceDashboard}
+                    onShowReceipt={(r) => setModal({ receipt: r })}
                   />
                 )}
                 {view === "metrics" && (
@@ -5509,19 +6041,7 @@ export function GlassyDashboard({
                     activeFilters={activeFilters}
                     onSlice={onSliceDashboard}
                     onAskChart={askAboutChart}
-                    onShowMath={(kpi) => setModal({ mathKpi: kpi })}
-                  />
-                )}
-                {view === "operations" && (
-                  <OperationsView
-                    spec={spec}
-                    cards={governanceCards}
-                    joins={displayedJoins}
-                    inspectCard={(card) => {
-                      setHitlChoice(card.hitlCard?.default_choice || "");
-                      setRepairPreview(null);
-                      setModal({ cardId: card.id });
-                    }}
+                    onShowMath={openKpiReceipt}
                   />
                 )}
                 {view === "report" && (
@@ -5541,15 +6061,8 @@ export function GlassyDashboard({
                     onAddTurn={handleAddTurn}
                     onAskAnalyst={onAskAnalyst}
                     getReportUrl={getReportUrl}
-                    onShowMath={(kpi) => setModal({ mathKpi: kpi })}
-                  />
-                )}
-                {view === "workbench" && (
-                  <WorkbenchView
-                    spec={spec}
-                    isMutating={isMutating}
-                    onUndoRepair={onUndoRepair}
-                    onOverrideSchema={onOverrideSchema}
+                    onShowMath={openKpiReceipt}
+                    onShowReceipt={(r) => setModal({ receipt: r })}
                   />
                 )}
                 </div>
@@ -5587,11 +6100,12 @@ export function GlassyDashboard({
           <button
             type="button"
             onClick={() => setShowDashboardChat(true)}
-            className="fixed bottom-5 right-5 z-40 inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--gd-primary)] px-4 py-2.5 text-xs font-extrabold text-[var(--gd-primary-ink)] shadow-[0_12px_28px_-6px_rgba(15,23,42,0.45)] transition-transform hover:scale-105 active:scale-95"
+            style={{ backgroundColor: "#0f766e", color: "#ffffff" }}
+            className="gd-primary fixed bottom-5 right-5 z-40 inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-2.5 text-xs font-extrabold shadow-[0_12px_28px_-6px_rgba(15,118,110,0.45)] transition-transform hover:scale-105 active:scale-95"
           >
-            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-300" />
+            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-200" />
             <Sparkles className="h-3.5 w-3.5" />
-            Ask SYNTRA
+            <span>Ask Verified</span>
             {effectiveTurns.length > 0 && (
               <span className="rounded-full bg-white/25 px-1.5 py-0.5 text-[10px]">
                 {effectiveTurns.length}
@@ -5602,7 +6116,7 @@ export function GlassyDashboard({
 
         <footer className="gd-footer">
           <span>
-            SYNTRA · Autonomous AI Data Analyst · DuckDB + Polars Verified
+            Verified · Autonomous AI Data Analyst · DuckDB + Polars Verified
           </span>
           <span>
             {spec
@@ -5636,7 +6150,7 @@ export function GlassyDashboard({
                   key={card.card_id}
                   type="button"
                   onClick={() => {
-                    selectView("operations");
+                    setDrawer("repairs");
                     setHitlChoice(card.default_choice);
                     setModal({ cardId: card.card_id });
                   }}
@@ -5702,8 +6216,8 @@ export function GlassyDashboard({
               </div>
 
               {repairPreview && (
-                <div className="rounded-xl border border-[#4f46e5]/30 bg-[#4f46e5]/8 p-3 text-xs">
-                  <div className="font-bold text-[#4f46e5] dark:text-[#818cf8]">
+                <div className="rounded-xl border border-[#0f766e]/30 bg-[#0f766e]/8 p-3 text-xs">
+                  <div className="font-bold text-[#0f766e] dark:text-[#14b8a6]">
                     Supervised Repair Diff Preview ({repairPreview.target_table})
                   </div>
                   <div className="mt-1.5 grid grid-cols-3 gap-2 tabular-nums">
@@ -5766,51 +6280,60 @@ export function GlassyDashboard({
         </Dialog>
       )}
 
-      {activeMathKpi && (
+      {activeReceipt && (
         <Dialog
-          title={`Show the Math · ${activeMathKpi.display_name}`}
+          title={`Verified Receipt · ${activeReceipt.title}`}
           close={() => setModal(null)}
         >
           <div className="space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--gd-line)] bg-[var(--gd-inner)] p-3">
               <div>
-                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--gd-muted)]">
+                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--gd-muted)]">
+                  <ReceiptText className="h-3.5 w-3.5 text-[#0f766e]" aria-hidden="true" />
                   Verified Output
+                  {activeReceipt.provenance?.receipt_id && (
+                    <span className="rounded bg-[var(--gd-card)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--gd-ink)]">
+                      {activeReceipt.provenance.receipt_id}
+                    </span>
+                  )}
                 </div>
-                <strong className="text-lg font-extrabold tabular-nums text-[var(--gd-ink)]">
-                  {activeMathKpi.value_formatted}
+                <strong className="mt-0.5 block text-lg font-extrabold tabular-nums text-[var(--gd-ink)]">
+                  {activeReceipt.valueFormatted}
                 </strong>
               </div>
               <span className="rounded-full border border-[var(--gd-line)] bg-[var(--gd-card)] px-2.5 py-0.5 text-[10.5px] font-bold text-[var(--gd-ink)]">
-                {activeMathKpi.contract_badge} · {activeMathKpi.table_name}
+                {activeReceipt.badge}
+                {activeReceipt.provenance?.confidence_state
+                  ? ` · ${activeReceipt.provenance.confidence_state}`
+                  : ""}
               </span>
             </div>
 
-            {activeMathKpi.math_provenance ? (
+            {activeReceipt.provenance ? (
               <dl className="gd-work-facts">
                 <div>
                   <dt>Formula</dt>
-                  <dd className="font-mono text-[11px]">{activeMathKpi.math_provenance.formula}</dd>
+                  <dd className="font-mono text-[11px]">{activeReceipt.provenance.formula}</dd>
                 </div>
                 <div>
                   <dt>Rows Evaluated</dt>
                   <dd className="tabular-nums">
-                    {activeMathKpi.math_provenance.rows_used.toLocaleString()} row(s)
+                    {activeReceipt.provenance.rows_used.toLocaleString()} row(s)
                   </dd>
                 </div>
                 <div>
                   <dt>Date Window</dt>
-                  <dd>{activeMathKpi.math_provenance.date_window}</dd>
+                  <dd>{activeReceipt.provenance.date_window}</dd>
                 </div>
                 <div>
                   <dt>Source Columns</dt>
-                  <dd>{activeMathKpi.math_provenance.source_columns.join(", ") || "—"}</dd>
+                  <dd>{activeReceipt.provenance.source_columns.join(", ") || "—"}</dd>
                 </div>
                 <div>
                   <dt>Active Filters</dt>
                   <dd>
-                    {Object.keys(activeMathKpi.math_provenance.active_filters || {}).length > 0
-                      ? Object.entries(activeMathKpi.math_provenance.active_filters)
+                    {Object.keys(activeReceipt.provenance.active_filters || {}).length > 0
+                      ? Object.entries(activeReceipt.provenance.active_filters)
                           .map(([k, vals]) => `${k}=${vals.join(",")}`)
                           .join("; ")
                       : "All records (no filter slice)"}
@@ -5819,31 +6342,31 @@ export function GlassyDashboard({
                 <div>
                   <dt>Applied Repairs</dt>
                   <dd>
-                    {activeMathKpi.math_provenance.applied_repairs.length > 0
-                      ? activeMathKpi.math_provenance.applied_repairs.join("; ")
+                    {activeReceipt.provenance.applied_repairs.length > 0
+                      ? activeReceipt.provenance.applied_repairs.join("; ")
                       : "None applied yet"}
                   </dd>
                 </div>
               </dl>
             ) : (
               <p className="text-[var(--gd-muted)]">
-                Metric role: <b>{activeMathKpi.role}</b> · Contract: <b>{activeMathKpi.contract_badge}</b>
+                Deterministic audit badge: <b>{activeReceipt.badge}</b>
               </p>
             )}
 
-            {activeMathKpi.math_provenance?.sql_preview && (
+            {activeReceipt.provenance?.sql_preview && (
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--gd-muted)]">
-                    Reproducible DuckDB Query
+                    Reproducible DuckDB Query / Method
                   </span>
                   <button
                     type="button"
                     onClick={() => {
-                      const sql = activeMathKpi.math_provenance?.sql_preview;
+                      const sql = activeReceipt.provenance?.sql_preview;
                       if (sql && typeof navigator !== "undefined" && navigator.clipboard) {
                         void navigator.clipboard.writeText(sql);
-                        showToast("DuckDB SQL copied to clipboard");
+                        showToast("Receipt SQL copied to clipboard");
                       }
                     }}
                     className="cursor-pointer rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] px-2.5 py-0.5 text-[10px] font-bold text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
@@ -5852,12 +6375,116 @@ export function GlassyDashboard({
                   </button>
                 </div>
                 <pre className="overflow-x-auto rounded-lg bg-black/85 p-2.5 text-[11px] text-emerald-300">
-                  <code>{activeMathKpi.math_provenance.sql_preview}</code>
+                  <code>{activeReceipt.provenance.sql_preview}</code>
                 </pre>
               </div>
             )}
           </div>
         </Dialog>
+      )}
+
+      {drawer && (
+        <div
+          className="fixed inset-0 z-40 flex justify-end bg-black/35 backdrop-blur-[2px]"
+          onClick={() => setDrawer(null)}
+        >
+          <aside
+            aria-label={drawer === "repairs" ? "Integrity & Repairs Drawer" : "Schema & Engine Drawer"}
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-4xl flex-col overflow-hidden border-l border-[var(--gd-line)] bg-[var(--gd-frame)] shadow-2xl"
+          >
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--gd-line)] bg-[var(--gd-card)] px-5 py-4">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-[var(--gd-ink)]">
+                  {drawer === "repairs" ? "Data Quality, Joins & Supervised Repairs" : "Schema Editor, Custom KPIs & Engine Diagnostics"}
+                </h2>
+                <p className="text-xs text-[var(--gd-muted)]">
+                  {drawer === "repairs"
+                    ? "Preview impact and resolve critical data blockers without leaving your dashboard"
+                    : "Edit column semantic roles, define custom KPI formulas, and export data contracts"}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {drawer === "repairs" && onRepairAll && unresolvedCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={isMutating}
+                    onClick={() => void onRepairAll("all_recommended")}
+                    className="gd-primary"
+                  >
+                    {isMutating ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
+                    Repair All ({unresolvedCount})
+                  </button>
+                )}
+                {drawer === "repairs" && onResolveSafeFormatting && displayedHitl.some(
+                  (c) =>
+                    !c.resolved &&
+                    ["normalize_casing", "normalize_booleans", "clean_sentinels"].includes(c.repair_action || "")
+                ) && (
+                  <button
+                    type="button"
+                    disabled={isMutating}
+                    onClick={() => void onResolveSafeFormatting()}
+                    className="gd-secondary"
+                  >
+                    <Sparkles aria-hidden="true" />
+                    Safe Formatting Only
+                  </button>
+                )}
+                {drawer === "repairs" && onUndoRepair && (spec?.version_count ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={isMutating}
+                    onClick={() => void onUndoRepair()}
+                    className="gd-secondary"
+                  >
+                    <RotateCcw aria-hidden="true" />
+                    Undo Last
+                  </button>
+                )}
+                {drawer === "repairs" && (
+                  <button
+                    type="button"
+                    onClick={downloadGovernanceCsv}
+                    className="gd-secondary"
+                  >
+                    <ArrowDownToLine aria-hidden="true" />
+                    Export Log
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDrawer(null)}
+                  className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-[var(--gd-line)] bg-[var(--gd-inner)] text-[var(--gd-ink)] hover:border-[var(--gd-primary)]"
+                  aria-label="Close drawer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+            <div className="flex-1 overflow-y-auto p-5">
+              {drawer === "repairs" ? (
+                <OperationsView
+                  spec={spec}
+                  cards={governanceCards}
+                  joins={displayedJoins}
+                  inspectCard={(card) => {
+                    setHitlChoice(card.hitlCard?.default_choice || "");
+                    setRepairPreview(null);
+                    setModal({ cardId: card.id });
+                  }}
+                />
+              ) : (
+                <WorkbenchView
+                  spec={spec}
+                  isMutating={isMutating}
+                  onUndoRepair={onUndoRepair}
+                  onOverrideSchema={onOverrideSchema}
+                />
+              )}
+            </div>
+          </aside>
+        </div>
       )}
 
       {toastMsg && (

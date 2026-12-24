@@ -239,7 +239,8 @@ class KPIEngine:
             for c_name, prof in cols.items():
                 flat_cols[c_name.lower()] = (tbl, prof)
 
-        # Pattern A: Gross Margin % = (Revenue - Cost) / Revenue (skip if physical margin % already exists)
+        # Pattern A: Gross Margin % = (Revenue - COGS) / Revenue
+        # Never substitute Shipping / Freight / Delivery cost as COGS (prevents 99% fake margin!).
         has_physical_margin_pct = any(
             "margin" in k and prof.role == ColumnRole.INTENSIVE_METRIC
             for k, (_, prof) in flat_cols.items()
@@ -250,7 +251,6 @@ class KPIEngine:
             None,
         )
         if not rev_match:
-            # Support POS/Invoice datasets where "Total" is the top-line sales revenue alongside cogs/tax/price
             has_currency_context = any(cls.CURRENCY_INDICATORS.search(k) for k in flat_cols)
             if has_currency_context:
                 rev_match = next(
@@ -260,15 +260,42 @@ class KPIEngine:
                     None,
                 )
 
-        cost_match = next(
+        _non_cogs_tokens = ("shipping", "freight", "delivery", "postage", "handling", "packaging", "ad_", "marketing", "cac")
+        cogs_match = next(
+            (
+                k for k, (tbl, prof) in flat_cols.items()
+                if prof.role == ColumnRole.ADDITIVE_METRIC
+                and not any(bad in k for bad in _non_cogs_tokens)
+                and (
+                    "cogs" in k
+                    or "cost_of_goods" in k
+                    or "unit_cost" in k
+                    or "product_cost" in k
+                    or "manufacturing_cost" in k
+                    or "landed_cost" in k
+                    or "wholesale_cost" in k
+                    or k.replace("_usd", "").replace("_local", "").strip() in ("cost", "total_cost", "direct_cost")
+                )
+            ),
+            None,
+        )
+        ship_cost_match = next(
+            (
+                k for k, (tbl, prof) in flat_cols.items()
+                if prof.role == ColumnRole.ADDITIVE_METRIC
+                and any(tok in k for tok in ("shipping", "freight", "delivery_cost", "fulfillment_cost"))
+            ),
+            None,
+        )
+        cost_match = cogs_match or next(
             (k for k, (tbl, prof) in flat_cols.items()
              if ("cost" in k or "expense" in k or "cogs" in k) and prof.role == ColumnRole.ADDITIVE_METRIC),
             None,
         )
 
-        if not has_physical_margin_pct and rev_match and cost_match and rev_match != cost_match:
+        if not has_physical_margin_pct and rev_match and cogs_match and rev_match != cogs_match:
             tbl_rev, prof_rev = flat_cols[rev_match]
-            tbl_cost, prof_cost = flat_cols[cost_match]
+            tbl_cost, prof_cost = flat_cols[cogs_match]
             if tbl_rev == tbl_cost:
                 synthetics.append(
                     KPICandidate(
@@ -282,6 +309,24 @@ class KPIEngine:
                         formula_expr=f"({prof_rev.name} - {prof_cost.name}) / {prof_rev.name}",
                         source_columns=[prof_rev.name, prof_cost.name],
                         source_tables=[tbl_rev, tbl_cost],
+                    )
+                )
+        elif not has_physical_margin_pct and rev_match and ship_cost_match and not cogs_match:
+            tbl_rev, prof_rev = flat_cols[rev_match]
+            tbl_ship, prof_ship = flat_cols[ship_cost_match]
+            if tbl_rev == tbl_ship:
+                synthetics.append(
+                    KPICandidate(
+                        name="derived_shipping_pct_revenue",
+                        display_name="Shipping % of Revenue",
+                        table_name=tbl_rev,
+                        role="EFFICIENCY",
+                        metric_type="SYNTHETIC",
+                        format_type="PERCENTAGE",
+                        priority_score=0.84,
+                        formula_expr=f"{prof_ship.name} / {prof_rev.name}",
+                        source_columns=[prof_ship.name, prof_rev.name],
+                        source_tables=[tbl_ship, tbl_rev],
                     )
                 )
 

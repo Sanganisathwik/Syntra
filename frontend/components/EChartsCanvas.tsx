@@ -1,10 +1,53 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import { Download } from "lucide-react";
 import type { AnomalyMarker, ChartSpec } from "@/lib/types";
 
 const ReactECharts = dynamic(() => import("echarts-for-react"), { ssr: false });
+
+export interface CapturedChartSnapshot {
+  chart_id: string;
+  title: string;
+  subtitle: string;
+  data_url: string;
+}
+
+interface EChartInstanceLike {
+  getDataURL?: (opts?: { type?: "png" | "jpeg" | "svg"; pixelRatio?: number; backgroundColor?: string }) => string;
+  isDisposed?: () => boolean;
+}
+
+const CHART_SNAPSHOT_REGISTRY = new Map<string, () => CapturedChartSnapshot | null>();
+
+export function captureDashboardCharts(): CapturedChartSnapshot[] {
+  const snapshots: CapturedChartSnapshot[] = [];
+  CHART_SNAPSHOT_REGISTRY.forEach((getter) => {
+    try {
+      const item = getter();
+      if (item && item.data_url && item.data_url.startsWith("data:image/png;base64,")) {
+        snapshots.push(item);
+      }
+    } catch {
+      // Ignore disposed chart instances during navigation
+    }
+  });
+  return snapshots.slice(0, 6);
+}
+
+export function downloadChartSnapshotPng(chartId: string, title: string): boolean {
+  const getter = CHART_SNAPSHOT_REGISTRY.get(chartId);
+  if (!getter) return false;
+  const snap = getter();
+  if (!snap?.data_url) return false;
+  const link = document.createElement("a");
+  link.href = snap.data_url;
+  const safeName = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "chart";
+  link.download = `verified-${safeName}.png`;
+  link.click();
+  return true;
+}
 
 function formatCompactTick(val: number, formatType?: string | null): string {
   const prefix = formatType === "CURRENCY" ? "$" : "";
@@ -22,13 +65,13 @@ function buildEChartsOption(
 ) {
   const isDark = theme === "dark";
   const defaultPalette = isDark
-    ? ["#818cf8", "#38bdf8", "#4ade80", "#fbbf24", "#94a3b8"]
-    : ["#006241", "#2b8265", "#5fa38b", "#8ec0ae", "#bfd9cf"];
+    ? ["#14b8a6", "#94a3b8", "#64748b", "#38bdf8", "#475569"]
+    : ["#0f766e", "#334155", "#64748b", "#94a3b8", "#cbd5e1"];
   const palette =
     customPalette?.paletteSeries && customPalette.paletteSeries.length > 0 && !isDark
       ? customPalette.paletteSeries
       : isDark && customPalette?.accentHex
-      ? [customPalette.accentHex, "#38bdf8", "#4ade80", "#fbbf24", "#94a3b8"]
+      ? [customPalette.accentHex, "#94a3b8", "#64748b", "#38bdf8", "#475569"]
       : defaultPalette;
   const accentBar = customPalette?.accentHex || palette[0];
   const mutedBar = customPalette?.mutedHex || palette[2] || "#7aa896";
@@ -572,11 +615,27 @@ export function SingleEChart({
     [chart, theme, paletteSeries, accentHex, mutedHex, compact]
   );
 
+  const instanceRef = useRef<EChartInstanceLike | null>(null);
+  useEffect(() => {
+    CHART_SNAPSHOT_REGISTRY.set(chart.chart_id, () => {
+      const inst = instanceRef.current;
+      if (!inst || inst.isDisposed?.() || !inst.getDataURL) return null;
+      const data_url = inst.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#ffffff" });
+      return { chart_id: chart.chart_id, title: chart.title, subtitle: chart.subtitle, data_url };
+    });
+    return () => {
+      CHART_SNAPSHOT_REGISTRY.delete(chart.chart_id);
+    };
+  }, [chart.chart_id, chart.title, chart.subtitle]);
+
   return (
     <ReactECharts
       option={option}
       style={{ height }}
       notMerge
+      onChartReady={(inst: EChartInstanceLike) => {
+        instanceRef.current = inst;
+      }}
       onEvents={
         onSelectCategory
           ? {
@@ -610,6 +669,23 @@ export function EChartsCanvas({
 }) {
   const [selectedAnomaly, setSelectedAnomaly] = useState<AnomalyMarker | null>(null);
   const [drillPath, setDrillPath] = useState<string[]>([]);
+  const chartRefs = useRef<Record<string, EChartInstanceLike | null>>({});
+
+  useEffect(() => {
+    charts.forEach((c) => {
+      CHART_SNAPSHOT_REGISTRY.set(c.chart_id, () => {
+        const inst = chartRefs.current[c.chart_id];
+        if (!inst || inst.isDisposed?.() || !inst.getDataURL) return null;
+        const data_url = inst.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: "#ffffff" });
+        return { chart_id: c.chart_id, title: c.title, subtitle: c.subtitle, data_url };
+      });
+    });
+    return () => {
+      charts.forEach((c) => {
+        CHART_SNAPSHOT_REGISTRY.delete(c.chart_id);
+      });
+    };
+  }, [charts]);
 
   const categoricalCharts = useMemo(
     () => charts.filter((c) => c.chart_type !== "trajectory_forecast"),
@@ -693,11 +769,20 @@ export function EChartsCanvas({
                         Total {chart.total_badge}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => downloadChartSnapshotPng(chart.chart_id, chart.title)}
+                      title="Download chart as 2x PNG image"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--gd-line,rgba(23,23,23,0.12))] bg-[var(--gd-inner,rgba(248,247,243,0.85))] px-2 py-1 text-[10.5px] font-semibold text-[var(--gd-ink,#171717)] hover:border-[#0f766e]"
+                    >
+                      <Download className="h-3 w-3" />
+                      PNG
+                    </button>
                     {onAskChart && (
                       <button
                         type="button"
                         onClick={() => onAskChart(renderedChart)}
-                        className="cursor-pointer rounded-full border border-[#4f46e5]/35 bg-[#4f46e5]/10 px-2.5 py-1 text-[10.5px] font-bold text-[#4f46e5] transition-colors hover:bg-[#4f46e5]/20 dark:text-[#818cf8]"
+                        className="cursor-pointer rounded-full border border-[#0f766e]/35 bg-[#0f766e]/10 px-2.5 py-1 text-[10.5px] font-bold text-[#0f766e] transition-colors hover:bg-[#0f766e]/20 dark:text-[#818cf8]"
                       >
                         Ask AI ↗
                       </button>
@@ -740,7 +825,7 @@ export function EChartsCanvas({
                           const val = drillPath[drillPath.length - 1];
                           if (parentLevel && val) onSelectCategory(val, parentLevel);
                         }}
-                        className="cursor-pointer rounded-full border border-[#4f46e5]/40 bg-[#4f46e5]/10 px-2.5 py-0.5 text-[#3730a3]"
+                        className="cursor-pointer rounded-full border border-[#0f766e]/40 bg-[#0f766e]/10 px-2.5 py-0.5 text-[#3730a3]"
                       >
                         Slice Dashboard to {drillPath[drillPath.length - 1]}
                       </button>
@@ -756,6 +841,9 @@ export function EChartsCanvas({
                   })}
                   style={{ height: 290 }}
                   notMerge
+                  onChartReady={(inst: EChartInstanceLike) => {
+                    chartRefs.current[chart.chart_id] = inst;
+                  }}
                   onEvents={{
                     click: (params: { name?: string }) => {
                       if (!params?.name || params.name === "Other") return;
@@ -792,16 +880,25 @@ export function EChartsCanvas({
                   key={a.x}
                   type="button"
                   onClick={() => setSelectedAnomaly(a)}
-                  className="cursor-pointer rounded-full border border-[color-mix(in_srgb,var(--gd-coral,#4f46e5)_35%,transparent)] bg-[color-mix(in_srgb,var(--gd-coral,#4f46e5)_12%,transparent)] px-2.5 py-1 text-[10.5px] font-bold text-[var(--gd-coral,#4f46e5)] transition-opacity hover:opacity-80"
+                  className="cursor-pointer rounded-full border border-[color-mix(in_srgb,var(--gd-coral,#0f766e)_35%,transparent)] bg-[color-mix(in_srgb,var(--gd-coral,#0f766e)_12%,transparent)] px-2.5 py-1 text-[10.5px] font-bold text-[var(--gd-coral,#0f766e)] transition-opacity hover:opacity-80"
                 >
                   {a.direction} {a.x} (Z={a.z_score})
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => downloadChartSnapshotPng(traj.chart_id, traj.title)}
+                title="Download trajectory chart as 2x PNG image"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--gd-line,rgba(23,23,23,0.12))] bg-[var(--gd-inner,rgba(248,247,243,0.85))] px-2 py-1 text-[10.5px] font-semibold text-[var(--gd-ink,#171717)] hover:border-[#0f766e]"
+              >
+                <Download className="h-3 w-3" />
+                PNG
+              </button>
               {onAskChart && (
                 <button
                   type="button"
                   onClick={() => onAskChart(traj)}
-                  className="cursor-pointer rounded-full border border-[#4f46e5]/35 bg-[#4f46e5]/10 px-2.5 py-1 text-[10.5px] font-bold text-[#4f46e5] transition-colors hover:bg-[#4f46e5]/20 dark:text-[#818cf8]"
+                  className="cursor-pointer rounded-full border border-[#0f766e]/35 bg-[#0f766e]/10 px-2.5 py-1 text-[10.5px] font-bold text-[#0f766e] transition-colors hover:bg-[#0f766e]/20 dark:text-[#818cf8]"
                 >
                   Ask AI ↗
                 </button>
@@ -809,7 +906,7 @@ export function EChartsCanvas({
             </div>
           </div>
           {selectedAnomaly && (
-            <div className="mb-3 rounded-xl border border-[color-mix(in_srgb,var(--gd-coral,#4f46e5)_30%,transparent)] bg-[var(--gd-inner,rgba(248,247,243,0.85))] px-3.5 py-2 text-xs text-[var(--gd-ink,#171717)]">
+            <div className="mb-3 rounded-xl border border-[color-mix(in_srgb,var(--gd-coral,#0f766e)_30%,transparent)] bg-[var(--gd-inner,rgba(248,247,243,0.85))] px-3.5 py-2 text-xs text-[var(--gd-ink,#171717)]">
               Pinned Anomaly on <b>{selectedAnomaly.x}</b>: Value{" "}
               <b>{selectedAnomaly.y.toLocaleString()}</b> (Z-score {selectedAnomaly.z_score},{" "}
               {selectedAnomaly.direction}).
@@ -823,6 +920,9 @@ export function EChartsCanvas({
             })}
             style={{ height: 310 }}
             notMerge
+            onChartReady={(inst: EChartInstanceLike) => {
+              chartRefs.current[traj.chart_id] = inst;
+            }}
           />
         </section>
       )}

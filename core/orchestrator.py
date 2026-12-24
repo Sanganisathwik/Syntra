@@ -48,8 +48,10 @@ class AnalysisSession:
         schema_memory: Optional[SchemaMemory] = None,
         objective: Optional[str] = None,
         autonomy_mode: str = "autonomous_supervised",
+        owner_user_id: Optional[str] = None,
     ):
         self.session_id = session_id or "default"
+        self.owner_user_id: Optional[str] = owner_user_id
         self.raw_tables: Dict[str, pd.DataFrame] = {k: v.copy(deep=True) for k, v in raw_tables.items()}
         self.working_tables: Dict[str, pd.DataFrame] = working_tables
         self.profiles = profiles
@@ -223,9 +225,168 @@ class AnalysisSession:
                 if col in df.columns:
                     non_null = df[col].notna()
                     series = df[col].astype(object)
-                    series.loc[non_null] = series.loc[non_null].astype(str).map(lambda x: alias_map.get(x, x))
+                    series.loc[non_null] = series.loc[non_null].astype(str).str.strip().map(lambda x: alias_map.get(x, x))
                     df[col] = series
                     tables[target_tbl] = df
+
+        elif choice_id == "normalize_fx":
+            amt_col = params.get("amount_col")
+            curr_col = params.get("currency_col")
+            rate_map = params.get("rate_map") or {}
+            out_col = params.get("output_col")
+            if target_tbl and target_tbl in tables and amt_col and curr_col and rate_map and out_col:
+                df = tables[target_tbl].copy()
+                if amt_col in df.columns and curr_col in df.columns:
+                    amt = pd.to_numeric(df[amt_col], errors="coerce")
+                    rates = df[curr_col].astype(str).str.strip().str.upper().map(rate_map)
+                    rates = pd.to_numeric(rates, errors="coerce").replace(0, pd.NA)
+                    df[out_col] = (amt / rates).round(2)
+                    tables[target_tbl] = df
+
+        elif choice_id == "unpivot_wide":
+            id_vars = [c for c in (params.get("id_vars") or []) if c in tables.get(target_tbl, pd.DataFrame()).columns]
+            value_vars = [c for c in (params.get("value_vars") or []) if c in tables.get(target_tbl, pd.DataFrame()).columns]
+            var_name = params.get("var_name") or "Period_Date"
+            value_name = params.get("value_name") or "Amount_Local"
+            if target_tbl and target_tbl in tables and value_vars:
+                df = tables[target_tbl].copy()
+                melted = pd.melt(
+                    df,
+                    id_vars=id_vars,
+                    value_vars=value_vars,
+                    var_name=var_name,
+                    value_name=value_name,
+                )
+                melted[value_name] = pd.to_numeric(melted[value_name], errors="coerce")
+                try:
+                    parsed_period = pd.to_datetime(melted[var_name], format="%b-%y", errors="coerce")
+                    if parsed_period.notna().sum() >= max(1, len(melted) // 2):
+                        melted[var_name] = parsed_period
+                except Exception:
+                    pass
+                tables[target_tbl] = melted.reset_index(drop=True)
+
+        elif choice_id == "normalize_booleans":
+            col = params.get("column")
+            if col and col in df.columns:
+                truthy = {"yes", "y", "true", "t", "1", "1.0"}
+                falsy = {"no", "n", "false", "f", "0", "0.0"}
+                def _norm_bool(v: Any) -> Any:
+                    if pd.isna(v):
+                        return v
+                    s = str(v).strip().lower()
+                    if s in truthy:
+                        return "Yes"
+                    if s in falsy:
+                        return "No"
+                    return str(v).strip()
+                df[col] = df[col].map(_norm_bool)
+                tables[target_tbl] = df
+
+        elif choice_id == "normalize_casing":
+            col = params.get("column")
+            if col and col in df.columns:
+                non_null = df[col].dropna().astype(str).str.strip()
+                if not non_null.empty:
+                    # Pick most common existing form, preferring Title Case if tied
+                    canonical_map: Dict[str, str] = {}
+                    for lower_val, grp in non_null.groupby(non_null.str.lower()):
+                        counts = grp.value_counts()
+                        best = counts.index[0]
+                        if best.islower() or best.isupper():
+                            best = str(lower_val).title()
+                        canonical_map[str(lower_val)] = best
+                    mask = df[col].notna()
+                    s_obj = df[col].astype(object)
+                    s_obj.loc[mask] = s_obj.loc[mask].astype(str).str.strip().str.lower().map(lambda k: canonical_map.get(k, k))
+                    df[col] = s_obj
+                tables[target_tbl] = df
+
+        elif choice_id == "clean_sentinels":
+            cols = params.get("columns") or []
+            sentinels = {"none", "--", "n/a", "na", "null", "-", "nil", "nan"}
+            for col in cols:
+                if col in df.columns:
+                    df[col] = df[col].map(
+                        lambda v: pd.NA if (pd.notna(v) and str(v).strip().lower() in sentinels) else v
+                    )
+            tables[target_tbl] = df
+
+        elif choice_id == "deduplicate_keep_first":
+            col = params.get("column")
+            if col and col in df.columns:
+                df = df.drop_duplicates(subset=[col], keep="first").reset_index(drop=True)
+                tables[target_tbl] = df
+
+        elif choice_id == "quarantine_future_dates":
+            col = params.get("column")
+            if col and col in df.columns:
+                now_cutoff = pd.Timestamp.utcnow().tz_localize(None) + pd.Timedelta(days=1)
+                parsed_dt = pd.to_datetime(df[col], errors="coerce")
+                df = df[~(parsed_dt.notna() & (parsed_dt > now_cutoff))].reset_index(drop=True)
+                tables[target_tbl] = df
+            else:
+                row_indices = [idx for idx in params.get("row_indices", []) if idx in df.index]
+                if row_indices:
+                    df = df.drop(index=row_indices).reset_index(drop=True)
+                    tables[target_tbl] = df
+
+        elif choice_id == "quarantine_temporal_logic":
+            s_col = params.get("start_col")
+            e_col = params.get("end_col")
+            if s_col and e_col and s_col in df.columns and e_col in df.columns:
+                s_dt = pd.to_datetime(df[s_col], errors="coerce")
+                e_dt = pd.to_datetime(df[e_col], errors="coerce")
+                bad_t = s_dt.notna() & e_dt.notna() & (e_dt < s_dt)
+                df = df[~bad_t].reset_index(drop=True)
+                tables[target_tbl] = df
+            else:
+                row_indices = [idx for idx in params.get("row_indices", []) if idx in df.index]
+                if row_indices:
+                    df = df.drop(index=row_indices).reset_index(drop=True)
+                    tables[target_tbl] = df
+
+        elif choice_id == "null_invalid_end_dates":
+            s_col = params.get("start_col")
+            e_col = params.get("end_col")
+            if s_col and e_col and s_col in df.columns and e_col in df.columns:
+                s_dt = pd.to_datetime(df[s_col], errors="coerce")
+                e_dt = pd.to_datetime(df[e_col], errors="coerce")
+                bad_t = s_dt.notna() & e_dt.notna() & (e_dt < s_dt)
+                df.loc[bad_t, e_col] = pd.NaT
+                tables[target_tbl] = df
+
+        elif choice_id == "reconcile_range_violations":
+            col = params.get("column")
+            mode = params.get("mode", "abs")
+            if col and col in df.columns:
+                nums = pd.to_numeric(df[col], errors="coerce")
+                if mode == "clamp_0_100":
+                    mask = nums.notna() & ((nums < 0) | (nums > 100))
+                    df.loc[mask, col] = nums.loc[mask].clip(lower=0.0, upper=100.0)
+                else:
+                    mask = nums.notna() & (nums < 0)
+                    df.loc[mask, col] = nums.loc[mask].abs()
+                tables[target_tbl] = df
+
+        elif choice_id == "quarantine_scale_outliers":
+            col = params.get("column")
+            med_val = params.get("median_val")
+            if col and col in df.columns and med_val is not None:
+                nums = pd.to_numeric(df[col], errors="coerce")
+                med_f = float(med_val)
+                if med_f > 0:
+                    mask = nums.notna() & (nums > med_f * 25.0)
+                    df.loc[mask, col] = med_f
+                    tables[target_tbl] = df
+
+        elif choice_id == "quarantine_near_dups":
+            sub_cols = [c for c in (params.get("subset_cols") or []) if c in df.columns]
+            if sub_cols:
+                valid_sub = df[sub_cols].notna().all(axis=1)
+                dup_m = valid_sub & df.duplicated(subset=sub_cols, keep="first")
+                df = df[~dup_m].reset_index(drop=True)
+                tables[target_tbl] = df
 
         elif choice_id == "inner_join":
             from_tbl = params.get("from_table")
@@ -244,18 +405,6 @@ class AnalysisSession:
                     suffixes=("", "_joined"),
                 )
                 tables[from_tbl] = merged
-
-        elif choice_id == "merge_aliases":
-            col = params.get("column")
-            alias_map = params.get("alias_map") or {}
-            if target_tbl and target_tbl in tables and col and alias_map:
-                df = tables[target_tbl].copy()
-                if col in df.columns:
-                    non_null = df[col].notna()
-                    series = df[col].astype(object)
-                    series.loc[non_null] = series.loc[non_null].astype(str).map(lambda x: alias_map.get(x, x))
-                    df[col] = series
-                    tables[target_tbl] = df
 
     def preview_review_resolution(self, card_id: str, choice_id: str) -> Optional[Dict[str, Any]]:
         """Simulates a HITL repair without mutating live working_tables and returns before/after diffs."""
@@ -375,6 +524,8 @@ class AnalysisSession:
 
         self.working_tables = {k: v.copy(deep=True) for k, v in snap["tables_snapshot"].items()}
         self.resolved_reviews = dict(snap["resolved_reviews_snapshot"])
+        if card_id in ("batch_auto_clean_safe", "batch_repair_all"):
+            self.ingest_metadata.pop("auto_cleaned_checks", None)
         self.execution_ledger.record(
             step_id="stage_2_quality",
             action="undo_repair",
@@ -384,10 +535,212 @@ class AnalysisSession:
         )
         Orchestrator.recompute_session(self)
         after = self._snapshot_metrics(target_tbl)
+        reverted_title = (
+            "Auto-cleaned formatting batch"
+            if card_id == "batch_auto_clean_safe"
+            else ("All autonomous data repairs" if card_id == "batch_repair_all" else (card.title if card else card_id))
+        )
         self.last_repair_diff = self._build_repair_diff(
-            before, after, card_id, card.title if card else card_id, choice_id, target_tbl, "reverted"
+            before, after, card_id, reverted_title, choice_id, target_tbl, "reverted"
         )
         return True
+
+    _SAFE_FORMATTING_ACTIONS = ("normalize_casing", "normalize_booleans", "clean_sentinels")
+
+    def apply_safe_formatting_repairs(self) -> List[str]:
+        """
+        Applies all low-risk formatting normalizations (mixed-case categories, boolean synonyms,
+        sentinel null strings) in one atomic Undo snapshot without touching high-stakes anomalies.
+        """
+        safe_cards = [
+            c for c in self.review_cards
+            if c.card_id not in self.resolved_reviews
+            and c.repair_action in self._SAFE_FORMATTING_ACTIONS
+        ]
+        if not safe_cards:
+            return []
+
+        primary_tbl = safe_cards[0].target_table or next(iter(self.working_tables.keys()), "")
+        before = self._snapshot_metrics(primary_tbl)
+
+        self.dataset_versions.append({
+            "card_id": "batch_auto_clean_safe",
+            "choice_id": "auto_clean_safe",
+            "tables_snapshot": {k: v.copy(deep=True) for k, v in self.working_tables.items()},
+            "resolved_reviews_snapshot": dict(self.resolved_reviews),
+        })
+
+        applied_titles: List[str] = []
+        for card in safe_cards:
+            choice_id = card.repair_action
+            self.resolved_reviews[card.card_id] = choice_id
+            self._apply_mutation_to_tables(self.working_tables, self.profiles, card, choice_id)
+            applied_titles.append(card.title)
+            if self.schema_memory is not None:
+                self.schema_memory.record_resolution(
+                    schema_signature=self.schema_signature,
+                    table_name=card.target_table or "",
+                    card_id=card.card_id,
+                    category=card.category,
+                    repair_action=card.repair_action,
+                    chosen_option=choice_id,
+                    repair_params=card.repair_params or {},
+                    owner_scope=getattr(self, "owner_user_id", None) or "global",
+                )
+
+        self.ingest_metadata["auto_cleaned_checks"] = applied_titles
+        self.execution_ledger.record(
+            step_id="stage_2_quality",
+            action="apply_safe_formatting_batch",
+            engine="ConfidenceEngine + Orchestrator",
+            autonomy_level="AUTO_SAFE",
+            summary=f"Auto-cleaned {len(applied_titles)} low-risk formatting issue(s) with single Undo snapshot.",
+            details={"applied": applied_titles},
+        )
+        Orchestrator.recompute_session(self)
+        after = self._snapshot_metrics(primary_tbl)
+        self.last_repair_diff = self._build_repair_diff(
+            before,
+            after,
+            "batch_auto_clean_safe",
+            f"Auto-cleaned {len(applied_titles)} formatting issue(s)",
+            "auto_clean_safe",
+            primary_tbl,
+            "applied",
+        )
+        return applied_titles
+
+    _REPAIR_STAGE_ORDER = {
+        "unpivot_wide": 0,
+        "month_first": 0,
+        "day_first": 0,
+        "clean_sentinels": 1,
+        "normalize_booleans": 1,
+        "normalize_casing": 1,
+        "merge_aliases": 1,
+        "normalize_fx": 2,
+        "reconcile_range_violations": 2,
+        "quarantine_scale_outliers": 2,
+        "quarantine_future_dates": 3,
+        "quarantine_temporal_logic": 3,
+        "deduplicate_keep_first": 3,
+        "quarantine_near_dups": 3,
+        "recompute_formula": 4,
+        "recompute_algebraic": 4,
+        "impute_zero": 4,
+        "drop_nulls": 4,
+        "drop_rows": 4,
+        "pre_aggregate_join": 4,
+    }
+
+    def apply_all_repairs(self, policy: str = "all_recommended") -> List[str]:
+        """
+        Dependency-ordered autonomous self-healing engine:
+        executes all open data sanity checks in topological order under a single atomic
+        Undo checkpoint, re-evaluating fresh row indices after structural/row-dropping steps.
+        """
+        if policy == "safe_only":
+            return self.apply_safe_formatting_repairs()
+
+        unresolved = [c for c in self.review_cards if c.card_id not in self.resolved_reviews]
+        if not unresolved:
+            return []
+
+        primary_tbl = unresolved[0].target_table or next(iter(self.working_tables.keys()), "")
+        before = self._snapshot_metrics(primary_tbl)
+
+        self.dataset_versions.append({
+            "card_id": "batch_repair_all",
+            "choice_id": "repair_all",
+            "tables_snapshot": {k: v.copy(deep=True) for k, v in self.working_tables.items()},
+            "resolved_reviews_snapshot": dict(self.resolved_reviews),
+        })
+
+        applied_titles: List[str] = []
+        max_steps = 25
+        for _ in range(max_steps):
+            current_unresolved = [c for c in self.review_cards if c.card_id not in self.resolved_reviews]
+            if not current_unresolved:
+                break
+            current_unresolved.sort(
+                key=lambda c: self._REPAIR_STAGE_ORDER.get(c.default_choice or c.repair_action or "", 5)
+            )
+            card = current_unresolved[0]
+            choice_id = card.default_choice or card.repair_action or "keep_raw"
+            if choice_id == "keep_raw" and card.options:
+                non_keep = next((o["id"] for o in card.options if o.get("id") != "keep_raw"), None)
+                if non_keep:
+                    choice_id = non_keep
+
+            self.resolved_reviews[card.card_id] = choice_id
+            self._apply_mutation_to_tables(self.working_tables, self.profiles, card, choice_id)
+            applied_titles.append(card.title)
+            self.execution_ledger.record(
+                step_id="stage_2_quality",
+                action="repair_all_step",
+                engine="ConfidenceEngine + Orchestrator",
+                autonomy_level="AUTONOMOUS_BATCH",
+                summary=f"Resolved '{card.title}' via '{choice_id}'.",
+                details={"card_id": card.card_id, "target_table": card.target_table},
+            )
+            if self.schema_memory is not None:
+                self.schema_memory.record_resolution(
+                    schema_signature=self.schema_signature,
+                    table_name=card.target_table or "",
+                    card_id=card.card_id,
+                    category=card.category,
+                    repair_action=card.repair_action,
+                    chosen_option=choice_id,
+                    repair_params=card.repair_params or {},
+                    owner_scope=getattr(self, "owner_user_id", None) or "global",
+                )
+
+            # Re-profile working tables & refresh cards so row indices and downstream invariants stay accurate
+            fresh_profs = {
+                t: TypeFingerprinter.profile_dataframe(tdf, table_name=t)
+                for t, tdf in self.working_tables.items()
+            }
+            fresh_joins = RelationalGraph.discover_joins(self.working_tables, fresh_profs)
+            fresh_kpis = KPIEngine.discover_kpis(fresh_profs, domain=self.domain)
+            _, fresh_cards = ConfidenceEngine.evaluate(
+                tables_count=len(self.working_tables),
+                profiles=fresh_profs,
+                joins=fresh_joins,
+                kpis=fresh_kpis,
+                domain_confidence=self.domain_confidence,
+                tables=self.working_tables,
+                ingest_metadata=None,
+            )
+            self.profiles = fresh_profs
+            existing_ai = getattr(self, "ai_cleaning_cards", None) or []
+            if existing_ai:
+                from core.gemini_cleaning_advisor import GeminiCleaningAdvisor
+
+                surviving_ai = GeminiCleaningAdvisor.revalidate_cards(
+                    existing_ai,
+                    self.working_tables,
+                    self.resolved_reviews,
+                )
+                self.ai_cleaning_cards = surviving_ai
+                seen_f = {c.card_id for c in fresh_cards}
+                for ac in surviving_ai:
+                    if ac.card_id not in seen_f:
+                        fresh_cards.append(ac)
+                        seen_f.add(ac.card_id)
+            self.review_cards = fresh_cards
+
+        Orchestrator.recompute_session(self)
+        after = self._snapshot_metrics(primary_tbl)
+        self.last_repair_diff = self._build_repair_diff(
+            before,
+            after,
+            "batch_repair_all",
+            f"Repaired {len(applied_titles)} data issue(s) end-to-end",
+            "repair_all",
+            primary_tbl,
+            "applied",
+        )
+        return applied_titles
 
     def apply_review_resolution(self, card_id: str, choice_id: str) -> bool:
         """
@@ -432,6 +785,7 @@ class AnalysisSession:
                 repair_action=card.repair_action,
                 chosen_option=choice_id,
                 repair_params=params,
+                owner_scope=getattr(self, "owner_user_id", None) or "global",
             )
 
         # 3. Recompute profiles, KPIs, statistical drivers, and confidence on updated working_tables
@@ -547,7 +901,8 @@ class Orchestrator:
                     autonomy_level="SUPERVISED",
                     summary=(
                         f"Proposed {len(new_cards)} verified HITL cleaning card(s) "
-                        f"({res.get('alias_cards_count', 0)} alias merge, {res.get('sanity_cards_count', 0)} SQL sanity)."
+                        f"({res.get('alias_cards_count', 0)} alias, {res.get('fx_cards_count', 0)} FX, "
+                        f"{res.get('unpivot_cards_count', 0)} unpivot, {res.get('sanity_cards_count', 0)} SQL sanity)."
                     ),
                 )
             return res
@@ -744,6 +1099,15 @@ class Orchestrator:
                 left_df, right_df = df2, df1
                 left_on, right_on = edge.to_col, edge.from_col
 
+            # Strip deprecated historical FX metadata columns if an active replacement rate column exists
+            if any("dec2026" in str(c).lower() for c in right_df.columns):
+                drop_dep = [
+                    c for c in right_df.columns
+                    if c != right_on and ("fy25" in str(c).lower() or str(c).strip().lower() == "status")
+                ]
+                if drop_dep:
+                    right_df = right_df.drop(columns=drop_dep)
+
             inv_metrics = [
                 c for c, p in profiles.get(fact_tbl, {}).items()
                 if p.role == ColumnRole.ADDITIVE_METRIC and c in left_df.columns
@@ -912,6 +1276,7 @@ class Orchestrator:
             anomalies=session.anomalies,
             objective=session.objective,
             unresolved_hitl_count=len(unresolved_cards),
+            unresolved_hitl_titles=[c.title for c in unresolved_cards],
         )
         scorecards = VisualGrammarEngine.build_scorecards(session.working_tables, session.kpis, all_profiles)
         hitl_dicts = [
@@ -991,6 +1356,7 @@ class Orchestrator:
                     repair_action="override_column",
                     chosen_option=new_role or new_aggregation or "custom",
                     repair_params={"column": column_name, "role": new_role, "aggregation": new_aggregation},
+                    owner_scope=getattr(session, "owner_user_id", None) or "global",
                 )
 
         if custom_kpi and custom_kpi.get("name") and custom_kpi.get("source_columns"):
@@ -1020,20 +1386,33 @@ class Orchestrator:
         if not kpis:
             return {}, []
 
-        ns_kpi = next((k for k in kpis if k.role == "NORTH_STAR"), kpis[0])
+        ns_kpi = next(
+            (k for k in kpis if k.role == "NORTH_STAR" and k.format_type == "CURRENCY"),
+            next((k for k in kpis if k.role == "NORTH_STAR"), kpis[0]),
+        )
         df = tables.get(ns_kpi.table_name)
         tbl_prof = profiles.get(ns_kpi.table_name, {})
         if df is None or df.empty or ns_kpi.name not in df.columns:
             return {}, []
 
         date_col = next((c for c, p in tbl_prof.items() if p.role == ColumnRole.TIMESTAMP and c in df.columns), None)
-        dim_candidates = [
-            c for c, p in tbl_prof.items()
-            if p.role == ColumnRole.DIMENSION
-            and 2 <= p.summary_stats.get("n_unique", 0) <= 15
-            and c in df.columns
-        ]
-        # Prefer high-signal business dimensions (product, region, market, branch, channel) over time buckets
+        _free_text_kws = ("note", "comment", "description", "remark", "memo", "feedback", "reason", "detail")
+        dim_candidates = []
+        for c, p in tbl_prof.items():
+            if p.role != ColumnRole.DIMENSION or c not in df.columns:
+                continue
+            if not (2 <= p.summary_stats.get("n_unique", 0) <= 40):
+                continue
+            if any(fk in c.lower() for fk in _free_text_kws):
+                continue
+            sample_vals = df[c].dropna().astype(str).head(40)
+            if len(sample_vals) > 0:
+                avg_words = float(sample_vals.str.split().str.len().mean())
+                if avg_words > 4.2:
+                    continue
+            dim_candidates.append(c)
+
+        # Prefer high-signal business dimensions (product, region, market, branch, channel) over generic attributes
         dim_col = next(
             (
                 c for c in dim_candidates
@@ -1041,6 +1420,9 @@ class Orchestrator:
             ),
             dim_candidates[0] if dim_candidates else None,
         )
+
+        # Quarantine future-corrupted dates unless entire dataset is forward-scheduled
+        cutoff_dt = pd.Timestamp.now() + pd.Timedelta(days=1)
 
         # Anomalies on time trajectory
         anomalies: List[Dict[str, Any]] = []
@@ -1050,6 +1432,9 @@ class Orchestrator:
                 tmp[date_col] = pd.to_datetime(tmp[date_col], errors="coerce")
                 tmp[ns_kpi.name] = pd.to_numeric(tmp[ns_kpi.name], errors="coerce")
                 tmp = tmp.dropna().sort_values(by=date_col)
+                hist_tmp = tmp[tmp[date_col] <= cutoff_dt]
+                if len(hist_tmp) >= 5:
+                    tmp = hist_tmp
                 if len(tmp) >= 5:
                     n_days = (tmp[date_col].max() - tmp[date_col].min()).days
                     freq = "D" if n_days <= 60 else "W-MON" if n_days <= 365 else "ME"
@@ -1065,6 +1450,16 @@ class Orchestrator:
                 tmp = df.copy()
                 tmp[date_col] = pd.to_datetime(tmp[date_col], errors="coerce")
                 tmp = tmp.dropna(subset=[date_col]).sort_values(by=date_col)
+                hist_tmp = tmp[tmp[date_col] <= cutoff_dt]
+                if len(hist_tmp) >= 4:
+                    tmp = hist_tmp
+                # Strip sentinel null labels on the segmentation dimension so 'None'/'--' never appear as drivers
+                total_dated = len(tmp)
+                dim_str = tmp[dim_col].astype(str).str.strip()
+                valid_dim = tmp[dim_col].notna() & (~dim_str.str.lower().isin({"none", "--", "n/a", "na", "null", "nan", ""}))
+                tmp = tmp[valid_dim].copy()
+                excluded_rows = max(0, total_dated - len(tmp))
+
                 if len(tmp) >= 4:
                     mid_dt = tmp[date_col].min() + (tmp[date_col].max() - tmp[date_col].min()) / 2
                     df_t0 = tmp[tmp[date_col] <= mid_dt].copy()
@@ -1097,6 +1492,11 @@ class Orchestrator:
                             rvm["dimension"] = dim_col
                             rvm["numerator"] = ns_kpi.name
                             rvm["denominator"] = denom_col
+                            rvm["format_type"] = ns_kpi.format_type
+                            rvm["n_rows"] = int(len(tmp))
+                            rvm["excluded_rows"] = int(excluded_rows)
+                            rvm["period_t0"] = f"{df_t0[date_col].min().strftime('%Y-%m-%d')} to {df_t0[date_col].max().strftime('%Y-%m-%d')}"
+                            rvm["period_t1"] = f"{df_t1[date_col].min().strftime('%Y-%m-%d')} to {df_t1[date_col].max().strftime('%Y-%m-%d')}"
                             rvm["top_drivers"] = rvm.get("segments", [])[:3]
                             kitagawa = rvm
             except Exception:

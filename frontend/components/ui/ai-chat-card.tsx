@@ -120,7 +120,7 @@ export function AIChatCard({
         "flex w-full flex-col overflow-hidden backdrop-blur-xl transition-shadow",
         compact ? "rounded-[22px]" : "rounded-[24px]",
         accented
-          ? "border border-[color-mix(in_srgb,var(--gd-primary,#4f46e5)_32%,transparent)] bg-[var(--gd-surface,#ffffff)] shadow-[0_18px_44px_-14px_rgba(15,23,42,0.34)]"
+          ? "border border-[color-mix(in_srgb,var(--gd-primary,#0f766e)_32%,transparent)] bg-[var(--gd-surface,#ffffff)] shadow-[0_18px_44px_-14px_rgba(15,23,42,0.34)]"
           : "border border-[var(--gd-rim,rgba(23,23,23,0.1))] bg-[var(--gd-surface,#ffffff)] shadow-[0_8px_24px_rgba(15,23,42,0.12)]",
         className
       )}
@@ -130,7 +130,7 @@ export function AIChatCard({
           aria-hidden="true"
           className="h-1 w-full"
           style={{
-            background: "linear-gradient(90deg, var(--gd-primary, #4f46e5), var(--gd-teal, #0b6e56))",
+            background: "var(--gd-coral, #0f766e)",
           }}
         />
       )}
@@ -149,7 +149,7 @@ export function AIChatCard({
             {accented && statusBadge && (
               <span
                 className="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-[var(--gd-primary-ink,#ffffff)]"
-                style={{ backgroundColor: "var(--gd-primary, #4f46e5)" }}
+                style={{ backgroundColor: "var(--gd-primary, #0f766e)" }}
               >
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-300" />
                 {statusBadge}
@@ -241,7 +241,7 @@ export function AIChatCard({
       <div className={compact ? "px-3 pb-3 pt-0.5" : "px-4 pb-4 pt-1"}>
         <div
           className={cn(
-            "border border-[var(--gd-line,rgba(23,23,23,0.12))] bg-[var(--gd-inner,rgba(0,0,0,0.04))] transition-colors focus-within:border-[var(--gd-primary,#4f46e5)]",
+            "border border-[var(--gd-line,rgba(23,23,23,0.12))] bg-[var(--gd-inner,rgba(0,0,0,0.04))] transition-colors focus-within:border-[var(--gd-primary,#0f766e)]",
             compact ? "flex items-center gap-2 rounded-full px-3 py-1.5" : "rounded-[18px] p-3"
           )}
         >

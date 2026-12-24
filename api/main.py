@@ -2,19 +2,42 @@
 FastAPI Progressive SSE Streaming, HITL Override, and DuckDB Slice API.
 """
 
+import asyncio
 import json
 import os
 import secrets
+import time
+from collections import OrderedDict
+from contextlib import asynccontextmanager
 from typing import Dict, List, Any, Optional
-from fastapi import FastAPI, HTTPException, Request
+
+from dotenv import load_dotenv
+
+load_dotenv(override=False)
+
+from fastapi import FastAPI, HTTPException, Request, Response as FastAPIResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
-import asyncio
 
 from core.analyst_agent import AnalystAgent, AnalystQueryError
+from core.chart_snapshot import (
+    decode_validated_chart_images,
+    render_headless_charts_from_specs,
+)
+from core.auth import (
+    clear_auth_cookie,
+    create_access_token,
+    enforce_workspace_access,
+    get_current_user_optional,
+    hash_password,
+    require_authenticated_user,
+    set_auth_cookie,
+    verify_password,
+)
 from core.confidence_engine import ConfidenceEngine
+from core.contract_exporter import ContractExporter
 from core.conversation_store import ConversationStore
 from core.prompts import PROMPT_ROLES
 from core.dashboard_spec import ColumnProfileSpec, DashboardSpec
@@ -23,32 +46,137 @@ from core.orchestrator import AnalysisSession, Orchestrator
 from core.query_engine import DuckDBQueryEngine, SessionParquetCache
 from core.relational_graph import RelationalGraph
 from core.report_generator import ReportGenerator
+from core.scheduler import ScheduledBriefManager, validate_slack_webhook_url
 from core.schema_memory import SchemaMemory
 from core.semantic_domain import DomainClassifier
 from core.spatial_extractor import SpatialExtractor
+from core.storage import PersistentStore
 from core.type_fingerprinter import TypeFingerprinter
 from core.visual_grammar import VisualGrammarEngine
+from ingestion.db_connector import (
+    ConnectorDisabledError,
+    ReadOnlyDBConnector,
+    UnsafeConnectorQueryError,
+    get_connector_status,
+)
 from ingestion.sheet_loader import SheetLoader
 from ingestion.source_resolver import SourceResolver, SourceResolutionError
+from tests.evaluation.golden_eval import load_golden_baseline
+
+
+def _json_safe(obj: Any) -> Any:
+    """Recursively converts dict keys & numpy/datetime values into strict JSON-serializable primitives."""
+    import math as _math
+    if isinstance(obj, dict):
+        return {
+            (k if isinstance(k, (str, int, float, bool)) or k is None else str(k)): _json_safe(v)
+            for k, v in obj.items()
+        }
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, float):
+        return None if (_math.isnan(obj) or _math.isinf(obj)) else obj
+    if hasattr(obj, "item") and callable(obj.item):
+        try:
+            return _json_safe(obj.item())
+        except Exception:
+            return str(obj)
+    if not isinstance(obj, (str, int, bool)) and obj is not None:
+        return str(obj)
+    return obj
+
+
+def _resolve_cors_origins() -> List[str]:
+    raw = os.environ.get("CORS_ALLOWED_ORIGINS", "").strip()
+    if raw:
+        origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+        if "*" in origins:
+            raise RuntimeError("Wildcard '*' is forbidden in CORS_ALLOWED_ORIGINS.")
+        return origins
+    return [
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
+
+
+class _HotSessionLRU:
+    """Bounded in-memory hot cache backed by durable PersistentStore + Parquet storage."""
+
+    def __init__(self, max_size: int = 32):
+        self._max_size = max_size
+        self._cache: OrderedDict[str, AnalysisSession] = OrderedDict()
+
+    def get(self, session_id: str) -> Optional[AnalysisSession]:
+        sess = self._cache.get(session_id)
+        if sess is not None:
+            self._cache.move_to_end(session_id)
+        return sess
+
+    def set(self, session_id: str, session: AnalysisSession) -> None:
+        self._cache[session_id] = session
+        self._cache.move_to_end(session_id)
+        while len(self._cache) > self._max_size:
+            self._cache.popitem(last=False)
+
+    def pop(self, session_id: str) -> None:
+        self._cache.pop(session_id, None)
+
+    def clear(self) -> None:
+        self._cache.clear()
+
+    def __len__(self) -> int:
+        return len(self._cache)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    disabled = os.environ.get("SYNTRA_DISABLE_BACKGROUND_SCHEDULER", "").strip().lower() in ("1", "true", "yes")
+    interval_sec = max(30, int(os.environ.get("SYNTRA_SCHEDULER_INTERVAL_SEC", "300")))
+    stop_event = asyncio.Event()
+    task: Optional[asyncio.Task[Any]] = None
+
+    async def _scheduler_loop():
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval_sec)
+            except asyncio.TimeoutError:
+                try:
+                    await BRIEF_MANAGER.dispatch_due_schedules()
+                except Exception:
+                    pass
+
+    if not disabled:
+        task = asyncio.create_task(_scheduler_loop())
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if task is not None:
+            task.cancel()
 
 
 app = FastAPI(
-    title="SYNTRA API",
-    version="2.0.0",
-    description="Autonomous AI Data Analyst with progressive SSE, HITL repairs, and DuckDB slicing.",
+    title="Verified (SYNTRA) API",
+    version="2.1.0",
+    description="Verified Autonomous AI Data Analyst with durable persistence, accounts, HITL repairs, and DuckDB receipts.",
+    lifespan=_lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_resolve_cors_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-# In-memory session store backed by ephemeral Parquet cache
-SESSIONS: Dict[str, AnalysisSession] = {}
+# Bounded LRU hot cache backed cleanly by durable SQLite/Postgres + Parquet storage (never /tmp)
+STORE = PersistentStore()
+SESSIONS = _HotSessionLRU(max_size=int(os.environ.get("SYNTRA_HOT_SESSION_LIMIT", "32")))
 SCHEMA_MEMORY = SchemaMemory()
+BRIEF_MANAGER = ScheduledBriefManager(STORE, SCHEMA_MEMORY)
 
 
 class ResolveRequest(BaseModel):
@@ -99,11 +227,35 @@ class AIProposalDecisionRequest(BaseModel):
     approve: bool = True
 
 
-def _get_or_restore_session(session_id: str) -> AnalysisSession:
-    if session_id in SESSIONS:
-        return SESSIONS[session_id]
+class RegisterRequest(BaseModel):
+    email: str
+    password: str
+    display_name: str = ""
 
-    cached = SessionParquetCache.load_session(session_id)
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+def _require_auth_enabled() -> bool:
+    return os.environ.get("SYNTRA_REQUIRE_AUTH", "").strip().lower() in ("1", "true", "yes")
+
+
+def _get_or_restore_session(session_id: str, request: Optional[Request] = None) -> AnalysisSession:
+    if request is not None:
+        current_user = get_current_user_optional(request, STORE)
+        enforce_workspace_access(STORE, session_id, current_user)
+
+    cached_mem = SESSIONS.get(session_id)
+    if cached_mem is not None:
+        if cached_mem.schema_memory is None:
+            cached_mem.schema_memory = SCHEMA_MEMORY
+        return cached_mem
+
+    cached = STORE.load_workspace_session(session_id)
+    if cached is None:
+        cached = SessionParquetCache.load_session(session_id)
     if cached is None:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found or expired.")
 
@@ -112,7 +264,7 @@ def _get_or_restore_session(session_id: str) -> AnalysisSession:
         raw_tables=cached["raw_tables"],
         working_tables=cached["working_tables"],
         profiles={},
-        domain="GENERAL_ANALYTICS",
+        domain=cached.get("domain", "GENERAL_ANALYTICS"),
         domain_confidence=0.5,
         kpis=[],
         joins=[],
@@ -122,20 +274,23 @@ def _get_or_restore_session(session_id: str) -> AnalysisSession:
         session_id=session_id,
         objective=meta.get("objective"),
         autonomy_mode=meta.get("autonomy_mode", "autonomous_supervised"),
+        owner_user_id=cached.get("owner_user_id"),
     )
+    session.schema_memory = SCHEMA_MEMORY
     session.resolved_reviews = dict(meta.get("resolved_reviews", {}))
     session.column_overrides = dict(meta.get("column_overrides", {}))
     session.custom_kpis = list(meta.get("custom_kpis", []))
     session.ai_proposals = dict(meta.get("ai_proposals", {}))
+    session.ai_cleaning_meta = dict(meta.get("ai_cleaning_meta", {}))
     session.last_repair_diff = meta.get("last_repair_diff")
     Orchestrator.recompute_session(session)
-    SESSIONS[session_id] = session
+    SESSIONS.set(session_id, session)
     return session
 
 
 def _persist_session(session: AnalysisSession) -> None:
-    SESSIONS[session.session_id] = session
-    SessionParquetCache.save_session(
+    SESSIONS.set(session.session_id, session)
+    STORE.save_workspace_session(
         session_id=session.session_id,
         raw_tables=session.raw_tables,
         working_tables=session.working_tables,
@@ -144,11 +299,16 @@ def _persist_session(session: AnalysisSession) -> None:
             "column_overrides": session.column_overrides,
             "custom_kpis": session.custom_kpis,
             "ai_proposals": getattr(session, "ai_proposals", {}) or {},
+            "ai_cleaning_meta": getattr(session, "ai_cleaning_meta", {}) or {},
             "last_repair_diff": getattr(session, "last_repair_diff", None),
             "ingest_metadata": session.ingest_metadata,
             "objective": session.objective,
             "autonomy_mode": session.autonomy_mode,
         },
+        owner_user_id=getattr(session, "owner_user_id", None),
+        domain=session.domain,
+        total_rows=sum(len(df) for df in session.working_tables.values()),
+        confidence_score=session.confidence_score,
     )
 
 
@@ -159,16 +319,104 @@ async def health_check():
 
 @app.get("/api/v1/ready")
 async def readiness_check():
-    """Verifies DuckDB execution and SQLite SchemaMemory persistence are ready."""
+    """Verifies DuckDB execution, SQLite SchemaMemory, and durable PersistentStore readiness."""
     try:
         SCHEMA_MEMORY.list_all_contracts(limit=1)
+        STORE.get_workspace_meta("__probe__")
         import duckdb
         con = duckdb.connect(":memory:")
         val = con.execute("SELECT 1").fetchone()[0]
         con.close()
-        return {"status": "ready", "duckdb": val == 1, "schema_memory": True, "active_sessions": len(SESSIONS)}
+        return {
+            "status": "ready",
+            "duckdb": val == 1,
+            "schema_memory": True,
+            "store": True,
+            "active_sessions": len(SESSIONS),
+        }
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Service not ready: {exc}")
+
+
+@app.get("/api/v1/benchmark")
+async def get_benchmark_summary():
+    """Returns the published Verified 50-question golden evaluation score & gates."""
+    return load_golden_baseline()
+
+
+@app.post("/api/v1/auth/register")
+async def register_user(body: RegisterRequest, response: FastAPIResponse):
+    email = body.email.strip().lower()
+    if "@" not in email or len(email) < 5:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    if len(body.password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters.")
+    if STORE.get_user_by_email(email) is not None:
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    user_id = f"usr_{secrets.token_urlsafe(12)}"
+    pw_hash = hash_password(body.password)
+    user = STORE.create_user(user_id=user_id, email=email, display_name=body.display_name, password_hash=pw_hash)
+    token = create_access_token(user_id=user["id"], email=user["email"])
+    set_auth_cookie(response, token)
+    return {"user": user, "token": token}
+
+
+@app.post("/api/v1/auth/login")
+async def login_user(body: LoginRequest, response: FastAPIResponse):
+    user_row = STORE.get_user_by_email(body.email)
+    if not user_row or not verify_password(body.password, user_row["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    user = {
+        "id": user_row["id"],
+        "email": user_row["email"],
+        "display_name": user_row["display_name"],
+        "created_at": user_row["created_at"],
+    }
+    token = create_access_token(user_id=user["id"], email=user["email"])
+    set_auth_cookie(response, token)
+    return {"user": user, "token": token}
+
+
+@app.post("/api/v1/auth/logout")
+async def logout_user(response: FastAPIResponse):
+    clear_auth_cookie(response)
+    return {"status": "logged_out"}
+
+
+@app.get("/api/v1/auth/me")
+async def get_auth_me(request: Request):
+    user = get_current_user_optional(request, STORE)
+    return {"user": user, "require_auth": _require_auth_enabled()}
+
+
+@app.get("/api/v1/workspaces")
+async def list_workspaces(request: Request):
+    user = require_authenticated_user(request, STORE)
+    return {"workspaces": STORE.list_user_workspaces(user["id"])}
+
+
+@app.delete("/api/v1/session/{session_id}")
+async def delete_workspace(session_id: str, request: Request):
+    user = get_current_user_optional(request, STORE)
+    enforce_workspace_access(STORE, session_id, user)
+    meta = STORE.get_workspace_meta(session_id)
+    if meta is None and SESSIONS.get(session_id) is None and SessionParquetCache.load_session(session_id) is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found.")
+    SESSIONS.pop(session_id)
+    STORE.delete_workspace(session_id)
+    return {"status": "deleted", "session_id": session_id}
+
+
+@app.delete("/api/v1/account")
+async def delete_account(request: Request, response: FastAPIResponse):
+    user = require_authenticated_user(request, STORE)
+    workspaces = STORE.list_user_workspaces(user["id"])
+    for ws in workspaces:
+        SESSIONS.pop(ws["session_id"])
+    SCHEMA_MEMORY.delete_owner_contracts(f"user:{user['id']}")
+    STORE.delete_user_account(user["id"])
+    clear_auth_cookie(response)
+    return {"status": "deleted", "user_id": user["id"], "deleted_workspaces": len(workspaces)}
 
 
 @app.get("/api/v1/roles")
@@ -186,8 +434,8 @@ async def list_learned_contracts(limit: int = 50):
 
 
 @app.get("/api/v1/session/{session_id}", response_model=DashboardSpec)
-async def get_session_spec(session_id: str):
-    session = _get_or_restore_session(session_id)
+async def get_session_spec(session_id: str, request: Request):
+    session = _get_or_restore_session(session_id, request=request)
     return VisualGrammarEngine.build_dashboard_spec(session)
 
 
@@ -316,6 +564,11 @@ async def analyze_stream(request: Request):
     3. stage_kpis
     4. stage_complete
     """
+    current_user = get_current_user_optional(request, STORE)
+    if _require_auth_enabled() and current_user is None:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    owner_user_id = current_user["id"] if current_user else None
+
     session_id = secrets.token_urlsafe(24)
     form = await request.form()
     objective_raw = form.get("objective")
@@ -324,56 +577,65 @@ async def analyze_stream(request: Request):
     autonomy_mode = autonomy_raw.strip() if isinstance(autonomy_raw, str) and autonomy_raw.strip() else "autonomous_supervised"
     auto_apply_raw = form.get("auto_apply_learned")
     auto_apply_learned = isinstance(auto_apply_raw, str) and auto_apply_raw.strip().lower() in ("true", "1", "yes")
+    auto_clean_raw = form.get("auto_clean_safe")
+    auto_clean_safe = isinstance(auto_clean_raw, str) and auto_clean_raw.strip().lower() in ("true", "1", "yes")
 
     raw_tabs, ingest_metadata = await _load_raw_tabs_from_form(form)
 
     async def event_generator():
         try:
+            # Stage 1: Spatial Extraction (offloaded from event loop)
+            def _run_stage_1():
+                extracted: Dict[str, Any] = {}
+                islands_cnt: Dict[str, int] = {}
+                for tab_name, grid in raw_tabs.items():
+                    islands = SpatialExtractor.parse_raw_sheet_grid(grid, tab_name=tab_name)
+                    islands_cnt[tab_name] = len(islands)
+                    for island in islands:
+                        extracted[island.name] = island.df
+                return extracted, islands_cnt
 
-            # Stage 1: Spatial Extraction
-            extracted_tables = {}
-            island_counts: Dict[str, int] = {}
-            for tab_name, grid in raw_tabs.items():
-                islands = SpatialExtractor.parse_raw_sheet_grid(grid, tab_name=tab_name)
-                island_counts[tab_name] = len(islands)
-                for island in islands:
-                    extracted_tables[island.name] = island.df
+            extracted_tables, island_counts = await asyncio.to_thread(_run_stage_1)
 
             yield {
                 "event": "stage_ingestion",
-                "data": json.dumps({
+                "data": json.dumps(_json_safe({
                     "session_id": session_id,
                     "tabs": list(raw_tabs.keys()),
                     "island_counts": island_counts,
                     "tables": {k: len(v) for k, v in extracted_tables.items()},
                     "total_rows": sum(len(v) for v in extracted_tables.values()),
-                }),
+                })),
             }
             await asyncio.sleep(0)
 
             # Stage 2: Schema Profiling, Safe Auto-Joins, & Domain Detection
-            raw_copy = {k: v.copy(deep=True) for k, v in extracted_tables.items()}
-            working_tables = {k: v.copy(deep=True) for k, v in extracted_tables.items()}
-            initial_profiles = {
-                tbl: TypeFingerprinter.profile_dataframe(df, table_name=tbl)
-                for tbl, df in working_tables.items()
-            }
-            joins = RelationalGraph.discover_joins(working_tables, initial_profiles)
-            Orchestrator._execute_safe_auto_joins(working_tables, initial_profiles, joins)
+            def _run_stage_2():
+                r_copy = {k: v.copy(deep=True) for k, v in extracted_tables.items()}
+                w_tables = {k: v.copy(deep=True) for k, v in extracted_tables.items()}
+                init_profs = {
+                    tbl: TypeFingerprinter.profile_dataframe(df, table_name=tbl)
+                    for tbl, df in w_tables.items()
+                }
+                discovered_joins = RelationalGraph.discover_joins(w_tables, init_profs)
+                Orchestrator._execute_safe_auto_joins(w_tables, init_profs, discovered_joins)
 
-            all_profiles = {
-                tbl: TypeFingerprinter.profile_dataframe(df, table_name=tbl)
-                for tbl, df in working_tables.items()
-            }
-            all_col_names = [c for df in working_tables.values() for c in df.columns]
-            domain, domain_conf = DomainClassifier.classify_domain(
-                table_names=list(working_tables.keys()),
-                column_names=all_col_names,
-            )
+                profs = {
+                    tbl: TypeFingerprinter.profile_dataframe(df, table_name=tbl)
+                    for tbl, df in w_tables.items()
+                }
+                col_names = [c for df in w_tables.values() for c in df.columns]
+                dom, dom_conf = DomainClassifier.classify_domain(
+                    table_names=list(w_tables.keys()),
+                    column_names=col_names,
+                )
+                return r_copy, w_tables, discovered_joins, profs, dom, dom_conf
+
+            raw_copy, working_tables, joins, all_profiles, domain, domain_conf = await asyncio.to_thread(_run_stage_2)
 
             yield {
                 "event": "stage_schema",
-                "data": json.dumps({
+                "data": json.dumps(_json_safe({
                     "session_id": session_id,
                     "domain": domain,
                     "domain_confidence": domain_conf,
@@ -382,62 +644,72 @@ async def analyze_stream(request: Request):
                         tbl: [p.to_dict() for p in col_dict.values()]
                         for tbl, col_dict in all_profiles.items()
                     },
-                }),
+                })),
             }
             await asyncio.sleep(0)
 
             # Stage 3: KPI Discovery & HITL Confidence Evaluation
-            kpis = KPIEngine.discover_kpis(all_profiles, domain=domain)
-            conf_score, review_cards = ConfidenceEngine.evaluate(
-                tables_count=len(working_tables),
-                profiles=all_profiles,
-                joins=joins,
-                kpis=kpis,
-                domain_confidence=domain_conf,
-                tables=working_tables,
-                ingest_metadata=ingest_metadata,
-            )
-            hero_kpis = VisualGrammarEngine.build_scorecards(working_tables, kpis, all_profiles)
+            def _run_stage_3():
+                discovered_kpis = KPIEngine.discover_kpis(all_profiles, domain=domain)
+                c_score, r_cards = ConfidenceEngine.evaluate(
+                    tables_count=len(working_tables),
+                    profiles=all_profiles,
+                    joins=joins,
+                    kpis=discovered_kpis,
+                    domain_confidence=domain_conf,
+                    tables=working_tables,
+                    ingest_metadata=ingest_metadata,
+                )
+                h_kpis = VisualGrammarEngine.build_scorecards(working_tables, discovered_kpis, all_profiles)
+                return discovered_kpis, c_score, r_cards, h_kpis
+
+            kpis, conf_score, review_cards, hero_kpis = await asyncio.to_thread(_run_stage_3)
 
             yield {
                 "event": "stage_kpis",
-                "data": json.dumps({
+                "data": json.dumps(_json_safe({
                     "session_id": session_id,
                     "confidence_score": conf_score,
                     "hero_kpis": hero_kpis,
                     "hitl_cards": [c.to_dict() for c in review_cards],
-                }),
+                })),
             }
             await asyncio.sleep(0)
 
-            # Stage 4: Kitagawa Drivers, Anomaly Detection, Forecasts, & Parquet Cache
-            kitagawa_drivers, anomalies = Orchestrator._compute_statistical_drivers(
-                working_tables, all_profiles, kpis
-            )
-            session = AnalysisSession(
-                raw_tables=raw_copy,
-                working_tables=working_tables,
-                profiles=all_profiles,
-                domain=domain,
-                domain_confidence=domain_conf,
-                kpis=kpis,
-                joins=joins,
-                confidence_score=conf_score,
-                review_cards=review_cards,
-                kitagawa_drivers=kitagawa_drivers,
-                anomalies=anomalies,
-                ingest_metadata=ingest_metadata,
-                session_id=session_id,
-                schema_memory=SCHEMA_MEMORY,
-                objective=objective,
-                autonomy_mode=autonomy_mode,
-            )
-            Orchestrator.populate_syntra_deliverables(session)
-            Orchestrator.apply_learned_contracts(session, auto_apply=auto_apply_learned)
-            Orchestrator.populate_ai_proposals(session)
-            Orchestrator.populate_cleaning_proposals(session)
-            _persist_session(session)
-            spec = VisualGrammarEngine.build_dashboard_spec(session)
+            # Stage 4: Kitagawa Drivers, Anomaly Detection, Forecasts, Gemini Brief & Parquet Cache
+            def _run_stage_4():
+                k_drivers, anom = Orchestrator._compute_statistical_drivers(
+                    working_tables, all_profiles, kpis
+                )
+                sess = AnalysisSession(
+                    raw_tables=raw_copy,
+                    working_tables=working_tables,
+                    profiles=all_profiles,
+                    domain=domain,
+                    domain_confidence=domain_conf,
+                    kpis=kpis,
+                    joins=joins,
+                    confidence_score=conf_score,
+                    review_cards=review_cards,
+                    kitagawa_drivers=k_drivers,
+                    anomalies=anom,
+                    ingest_metadata=ingest_metadata,
+                    session_id=session_id,
+                    schema_memory=SCHEMA_MEMORY,
+                    objective=objective,
+                    autonomy_mode=autonomy_mode,
+                    owner_user_id=owner_user_id,
+                )
+                Orchestrator.populate_syntra_deliverables(sess)
+                Orchestrator.apply_learned_contracts(sess, auto_apply=auto_apply_learned)
+                if auto_clean_safe:
+                    sess.apply_safe_formatting_repairs()
+                Orchestrator.populate_ai_proposals(sess)
+                Orchestrator.populate_cleaning_proposals(sess)
+                _persist_session(sess)
+                return VisualGrammarEngine.build_dashboard_spec(sess)
+
+            spec = await asyncio.to_thread(_run_stage_4)
 
             yield {
                 "event": "stage_complete",
@@ -446,18 +718,20 @@ async def analyze_stream(request: Request):
         except SourceResolutionError as exc:
             yield {"event": "error", "data": json.dumps({"detail": str(exc)})}
         except Exception as exc:
+            import traceback
+            traceback.print_exc()
             yield {"event": "error", "data": json.dumps({"detail": f"Analysis failed: {exc}"})}
 
-    return EventSourceResponse(event_generator())
+    return EventSourceResponse(event_generator(), ping=5)
 
 
 @app.patch("/api/v1/session/{session_id}/resolve", response_model=DashboardSpec)
-async def resolve_hitl_card(session_id: str, body: ResolveRequest):
+async def resolve_hitl_card(session_id: str, body: ResolveRequest, request: Request):
     """
     Applies a HITL review choice to cached session working tables,
     persists updated Parquet buffers, and returns the updated DashboardSpec.
     """
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     if session.schema_memory is None:
         session.schema_memory = SCHEMA_MEMORY
     applied = session.apply_review_resolution(body.card_id, body.choice_id)
@@ -468,10 +742,42 @@ async def resolve_hitl_card(session_id: str, body: ResolveRequest):
     return VisualGrammarEngine.build_dashboard_spec(session)
 
 
+@app.post("/api/v1/session/{session_id}/resolve-safe", response_model=DashboardSpec)
+async def resolve_safe_formatting(session_id: str, request: Request):
+    """
+    One-click batch cleanup of low-risk formatting checks (mixed casing, boolean synonyms,
+    sentinel nulls) with a single reversible Undo checkpoint.
+    """
+    session = _get_or_restore_session(session_id, request=request)
+    if session.schema_memory is None:
+        session.schema_memory = SCHEMA_MEMORY
+    session.apply_safe_formatting_repairs()
+    _persist_session(session)
+    return VisualGrammarEngine.build_dashboard_spec(session)
+
+
+@app.post("/api/v1/session/{session_id}/repair-all", response_model=DashboardSpec)
+async def repair_all_session_issues(
+    session_id: str,
+    request: Request,
+    policy: str = "all_recommended",
+):
+    """
+    One-click autonomous self-healing endpoint: resolves all open data sanity checks in
+    topological dependency order under one atomic Undo checkpoint and returns the recomputed DashboardSpec.
+    """
+    session = _get_or_restore_session(session_id, request=request)
+    if session.schema_memory is None:
+        session.schema_memory = SCHEMA_MEMORY
+    session.apply_all_repairs(policy=policy)
+    _persist_session(session)
+    return VisualGrammarEngine.build_dashboard_spec(session)
+
+
 @app.post("/api/v1/session/{session_id}/preview-repair")
-async def preview_hitl_repair(session_id: str, body: ResolveRequest):
+async def preview_hitl_repair(session_id: str, body: ResolveRequest, request: Request):
     """Simulates a supervised HITL repair and returns before/after row, null, and KPI diffs."""
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     preview = session.preview_review_resolution(body.card_id, body.choice_id)
     if preview is None:
         raise HTTPException(status_code=404, detail=f"Review card '{body.card_id}' not found.")
@@ -479,9 +785,9 @@ async def preview_hitl_repair(session_id: str, body: ResolveRequest):
 
 
 @app.post("/api/v1/session/{session_id}/undo", response_model=DashboardSpec)
-async def undo_hitl_repair(session_id: str):
+async def undo_hitl_repair(session_id: str, request: Request):
     """Reverts the most recent supervised HITL repair from version history."""
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     reverted = session.undo_last_repair()
     if not reverted:
         raise HTTPException(status_code=400, detail="No repair history available to undo.")
@@ -490,9 +796,9 @@ async def undo_hitl_repair(session_id: str):
 
 
 @app.get("/api/v1/session/{session_id}/ledger")
-async def get_session_ledger(session_id: str):
+async def get_session_ledger(session_id: str, request: Request):
     """Returns the SYNTRA Analyst Workbench execution plan, provenance ledger, and version count."""
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     return {
         "session_id": session_id,
         "objective": session.objective,
@@ -504,9 +810,9 @@ async def get_session_ledger(session_id: str):
 
 
 @app.post("/api/v1/session/{session_id}/override-schema", response_model=DashboardSpec)
-async def override_session_schema(session_id: str, body: SchemaOverrideRequest):
+async def override_session_schema(session_id: str, body: SchemaOverrideRequest, request: Request):
     """Applies user edits to a column's role, aggregation rule, or custom KPI and persists them."""
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     if body.table_name not in session.working_tables:
         raise HTTPException(status_code=404, detail=f"Table '{body.table_name}' not found in session.")
     session.schema_memory = session.schema_memory or SchemaMemory()
@@ -525,13 +831,14 @@ async def override_session_schema(session_id: str, body: SchemaOverrideRequest):
 @app.get("/api/v1/session/{session_id}/report")
 async def export_session_report(
     session_id: str,
+    request: Request,
     format: str = "json",
     filters_json: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ):
     """Exports the grounded SYNTRA Executive Report (respecting active filters) as JSON, Markdown, or Excel (.xlsx)."""
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     parsed_filters: Dict[str, List[str]] = {}
     if filters_json:
         try:
@@ -561,7 +868,19 @@ async def export_session_report(
         return Response(
             content=md_text,
             media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="syntra-report-{session_id[:8]}.md"'},
+            headers={"Content-Disposition": f'attachment; filename="verified-report-{session_id[:8]}.md"'},
+        )
+    if fmt == "pdf":
+        spec = VisualGrammarEngine.build_dashboard_spec(target_session)
+        headless_charts = render_headless_charts_from_specs(spec.charts, limit=4)
+        pdf_bytes = ReportGenerator.to_pdf_bytes(
+            target_session.report,
+            chart_images=headless_charts,
+        )
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="verified-report-{session_id[:8]}.pdf"'},
         )
     if fmt in ("xlsx", "excel"):
         xlsx_bytes = ReportGenerator.to_excel_bytes(
@@ -573,7 +892,7 @@ async def export_session_report(
         return Response(
             content=xlsx_bytes,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="syntra-workbook-{session_id[:8]}.xlsx"'},
+            headers={"Content-Disposition": f'attachment; filename="verified-workbook-{session_id[:8]}.xlsx"'},
         )
     return target_session.report
 
@@ -581,6 +900,7 @@ async def export_session_report(
 @app.get("/api/v1/session/{session_id}/rows")
 async def get_session_rows(
     session_id: str,
+    request: Request,
     table_name: Optional[str] = None,
     offset: int = 0,
     limit: int = 100,
@@ -592,7 +912,7 @@ async def get_session_rows(
     import pandas as pd
     from core.query_engine import _quote_ident
 
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     if not session.working_tables:
         raise HTTPException(status_code=404, detail="No tables available in session.")
 
@@ -676,7 +996,9 @@ def _build_sliced_session(
         session_id=session_id,
         objective=session.objective,
         autonomy_mode=session.autonomy_mode,
+        owner_user_id=getattr(session, "owner_user_id", None),
     )
+    sliced_session.schema_memory = getattr(session, "schema_memory", SCHEMA_MEMORY)
     sliced_session.resolved_reviews = dict(session.resolved_reviews)
     sliced_session.column_overrides = dict(getattr(session, "column_overrides", {}))
     sliced_session.custom_kpis = list(getattr(session, "custom_kpis", []))
@@ -688,12 +1010,12 @@ def _build_sliced_session(
 
 
 @app.post("/api/v1/session/{session_id}/slice", response_model=DashboardSpec)
-async def slice_session_dashboard(session_id: str, body: SliceRequest):
+async def slice_session_dashboard(session_id: str, body: SliceRequest, request: Request):
     """
     Runs parameterized DuckDB slice queries over cached session tables
     and returns a freshly computed DashboardSpec for the selected slice.
     """
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     sliced_session = _build_sliced_session(
         session=session,
         session_id=session_id,
@@ -752,23 +1074,31 @@ async def analyze_schema_only(body: SchemaOnlyRequest):
 
 
 @app.get("/api/v1/session/{session_id}/conversation")
-async def get_session_conversation(session_id: str):
+async def get_session_conversation(session_id: str, request: Request):
     """Returns persisted conversational AI Analyst turns for this session."""
-    _get_or_restore_session(session_id)
-    return {"session_id": session_id, "turns": ConversationStore.load_turns(session_id)}
+    _get_or_restore_session(session_id, request=request)
+    turns = ConversationStore.load_turns(session_id) or STORE.load_conversation_turns(session_id)
+    return {"session_id": session_id, "turns": turns}
 
 
 @app.post("/api/v1/session/{session_id}/feedback")
-async def post_conversation_feedback(session_id: str, body: FeedbackRequest):
+async def post_conversation_feedback(session_id: str, body: FeedbackRequest, request: Request):
     """Records thumbs up/down feedback on a specific AI Analyst turn."""
-    _get_or_restore_session(session_id)
+    _get_or_restore_session(session_id, request=request)
     try:
-        updated = ConversationStore.record_feedback(
+        updated_file = ConversationStore.record_feedback(
             session_id=session_id,
             turn_id=body.turn_id,
             rating=body.rating,
             note=body.note,
         )
+        updated_db = STORE.record_conversation_feedback(
+            session_id=session_id,
+            turn_id=body.turn_id,
+            rating=body.rating,
+            note=body.note,
+        )
+        updated = updated_file or updated_db
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not updated:
@@ -777,13 +1107,13 @@ async def post_conversation_feedback(session_id: str, body: FeedbackRequest):
 
 
 @app.post("/api/v1/session/{session_id}/ask")
-async def ask_analyst(session_id: str, body: AskRequest):
+async def ask_analyst(session_id: str, body: AskRequest, request: Request):
     """
     Answers a natural-language question using report-aware context (active filters, period,
     selected chart/KPI), verified DuckDB execution inside CodeSandbox, 3-state confidence grading,
     and persistent conversation storage.
     """
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     has_slice = bool(
         (body.active_filters and any(v for v in body.active_filters.values()))
         or body.start_date
@@ -800,9 +1130,10 @@ async def ask_analyst(session_id: str, body: AskRequest):
         if has_slice
         else session
     )
+    existing_turns = ConversationStore.load_turns(session_id) or STORE.load_conversation_turns(session_id)
     persisted_history = body.history or [
         {"question": t.get("question", ""), "duckdb_sql": t.get("duckdb_sql", "")}
-        for t in ConversationStore.load_turns(session_id)[-6:]
+        for t in existing_turns[-6:]
     ]
     try:
         res = AnalystAgent.ask(
@@ -816,6 +1147,7 @@ async def ask_analyst(session_id: str, body: AskRequest):
             selected_kpi=body.selected_kpi,
         )
         ConversationStore.append_turn(session_id, res)
+        STORE.append_conversation_turn(session_id, res)
         session.execution_ledger.record(
             step_id="conversational_ask",
             action="ask_analyst",
@@ -829,12 +1161,12 @@ async def ask_analyst(session_id: str, body: AskRequest):
 
 
 @app.post("/api/v1/session/{session_id}/ai-proposals", response_model=DashboardSpec)
-async def decide_ai_proposal(session_id: str, body: AIProposalDecisionRequest):
+async def decide_ai_proposal(session_id: str, body: AIProposalDecisionRequest, request: Request):
     """
     Supervised gate for Gemini-proposed domain KPIs and business-friendly chart titles.
     Only approved KPIs are computed deterministically by KPIEngine & DuckDB.
     """
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     if session.schema_memory is None:
         session.schema_memory = SCHEMA_MEMORY
     applied = Orchestrator.apply_ai_proposal(
@@ -850,10 +1182,437 @@ async def decide_ai_proposal(session_id: str, body: AIProposalDecisionRequest):
 
 
 @app.post("/api/v1/session/{session_id}/ai-proposals/refresh", response_model=DashboardSpec)
-async def refresh_ai_proposals(session_id: str):
+async def refresh_ai_proposals(session_id: str, request: Request):
     """Generates fresh Gemini analytics enhancement and semantic cleaning proposals on demand."""
-    session = _get_or_restore_session(session_id)
+    session = _get_or_restore_session(session_id, request=request)
     Orchestrator.populate_ai_proposals(session, force=True)
     Orchestrator.populate_cleaning_proposals(session, force=True)
     _persist_session(session)
     return VisualGrammarEngine.build_dashboard_spec(session)
+
+
+# ── P1: Revocable Read-Only Share Links ──────────────────────────────────────
+class CreateShareLinkRequest(BaseModel):
+    filters: Dict[str, List[str]] = Field(default_factory=dict)
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    allow_raw_rows: bool = False
+    expires_hours: Optional[int] = 168
+
+
+@app.post("/api/v1/session/{session_id}/share")
+async def create_share_link(session_id: str, body: CreateShareLinkRequest, request: Request):
+    session = _get_or_restore_session(session_id, request=request)
+    link = STORE.create_share_link(
+        session_id=session_id,
+        owner_user_id=getattr(session, "owner_user_id", None),
+        filters=body.filters,
+        start_date=body.start_date,
+        end_date=body.end_date,
+        allow_raw_rows=body.allow_raw_rows,
+        expires_hours=body.expires_hours,
+    )
+    return {
+        **link,
+        "share_path": f"/share/{link['token']}",
+    }
+
+
+@app.get("/api/v1/session/{session_id}/shares")
+async def list_session_shares(session_id: str, request: Request):
+    _get_or_restore_session(session_id, request=request)
+    return {"shares": STORE.list_share_links(session_id)}
+
+
+@app.get("/api/v1/share/{token}")
+async def get_shared_report(token: str):
+    """
+    Public read-only report endpoint for executives.
+    Hides raw preview_rows by default unless allow_raw_rows was explicitly enabled.
+    """
+    link = STORE.get_share_link(token)
+    if not link:
+        raise HTTPException(status_code=404, detail="Share link not found.")
+    if link.get("revoked_at") is not None:
+        raise HTTPException(status_code=410, detail="Share link has been revoked.")
+    if link.get("expires_at") is not None and time.time() > float(link["expires_at"]):
+        raise HTTPException(status_code=410, detail="Share link has expired.")
+
+    session = _get_or_restore_session(link["session_id"], request=None)
+    has_scope = bool(link.get("filters") or link.get("start_date") or link.get("end_date"))
+    target_session = (
+        _build_sliced_session(
+            session=session,
+            session_id=session.session_id,
+            start_date=link.get("start_date"),
+            end_date=link.get("end_date"),
+            filters=link.get("filters") or {},
+        )
+        if has_scope
+        else session
+    )
+    spec_dict = VisualGrammarEngine.build_dashboard_spec(target_session).model_dump()
+    if not link.get("allow_raw_rows"):
+        spec_dict["preview_rows"] = {}
+    spec_dict["raw_rows_hidden"] = not bool(link.get("allow_raw_rows"))
+    spec_dict["share_meta"] = {
+        "read_only": True,
+        "allow_raw_rows": bool(link.get("allow_raw_rows")),
+        "created_at": link.get("created_at"),
+        "expires_at": link.get("expires_at"),
+    }
+    return spec_dict
+
+
+@app.delete("/api/v1/share/{token_or_hash}")
+async def revoke_share_link(token_or_hash: str, request: Request):
+    link = STORE.get_share_link(token_or_hash)
+    if not link:
+        raise HTTPException(status_code=404, detail="Share link not found.")
+    _get_or_restore_session(link["session_id"], request=request)
+    revoked = STORE.revoke_share_link(token_or_hash)
+    return {"status": "revoked" if revoked else "already_revoked"}
+
+
+# ── P1: Scheduled Briefs (Email & Slack) ─────────────────────────────────────
+class CreateScheduleRequest(BaseModel):
+    cadence: str = "weekly"  # "daily" | "weekly" | "monthly"
+    delivery_channel: str = "email"  # "email" | "slack"
+    recipient_email: Optional[str] = None
+    slack_webhook_url: Optional[str] = None
+    source_url: Optional[str] = None
+    alert_threshold_pct: Optional[float] = 10.0
+    mute_alerts: bool = False
+
+
+class MuteScheduleRequest(BaseModel):
+    mute_alerts: bool = True
+
+
+@app.get("/api/v1/session/{session_id}/schedules")
+async def list_session_schedules(session_id: str, request: Request):
+    _get_or_restore_session(session_id, request=request)
+    return {"schedules": STORE.list_schedules(session_id)}
+
+
+@app.post("/api/v1/session/{session_id}/schedules")
+async def create_session_schedule(session_id: str, body: CreateScheduleRequest, request: Request):
+    session = _get_or_restore_session(session_id, request=request)
+    cadence = body.cadence.strip().lower()
+    if cadence not in ("daily", "weekly", "monthly"):
+        raise HTTPException(status_code=400, detail="Cadence must be daily, weekly, or monthly.")
+    channel = body.delivery_channel.strip().lower()
+    if channel not in ("email", "slack"):
+        raise HTTPException(status_code=400, detail="Delivery channel must be email or slack.")
+    if channel == "email":
+        if not body.recipient_email or "@" not in body.recipient_email:
+            raise HTTPException(status_code=400, detail="Valid recipient_email is required for email briefs.")
+    if channel == "slack":
+        try:
+            validate_slack_webhook_url(body.slack_webhook_url or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    if body.source_url:
+        try:
+            SourceResolver.validate_remote_url(body.source_url)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid source_url: {exc}")
+
+    sched = STORE.create_schedule(
+        session_id=session_id,
+        owner_user_id=getattr(session, "owner_user_id", None),
+        cadence=cadence,
+        delivery_channel=channel,
+        recipient_email=body.recipient_email.strip() if body.recipient_email else None,
+        slack_webhook_url=body.slack_webhook_url.strip() if body.slack_webhook_url else None,
+        source_url=body.source_url.strip() if body.source_url else None,
+        alert_threshold_pct=body.alert_threshold_pct,
+        mute_alerts=body.mute_alerts,
+    )
+    return sched
+
+
+@app.patch("/api/v1/session/{session_id}/schedules/{schedule_id}/mute")
+async def mute_session_schedule(session_id: str, schedule_id: str, body: MuteScheduleRequest, request: Request):
+    _get_or_restore_session(session_id, request=request)
+    sched = STORE.get_schedule(schedule_id)
+    if not sched or sched["session_id"] != session_id:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    STORE.set_schedule_mute(schedule_id, body.mute_alerts)
+    return {"schedule_id": schedule_id, "mute_alerts": body.mute_alerts}
+
+
+@app.delete("/api/v1/session/{session_id}/schedules/{schedule_id}")
+async def delete_session_schedule(session_id: str, schedule_id: str, request: Request):
+    _get_or_restore_session(session_id, request=request)
+    sched = STORE.get_schedule(schedule_id)
+    if not sched or sched["session_id"] != session_id:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    STORE.delete_schedule(schedule_id)
+    return {"status": "deleted", "schedule_id": schedule_id}
+
+
+@app.post("/api/v1/session/{session_id}/schedules/{schedule_id}/run-now")
+async def run_session_schedule_now(session_id: str, schedule_id: str, request: Request):
+    session = _get_or_restore_session(session_id, request=request)
+    sched = STORE.get_schedule(schedule_id)
+    if not sched or sched["session_id"] != session_id:
+        raise HTTPException(status_code=404, detail="Schedule not found.")
+    return await BRIEF_MANAGER.run_schedule(schedule_id, session_override=session)
+
+
+# ── Export Visual PDF Report & Automated Email Integration ───────────────────
+class ChartImagePayload(BaseModel):
+    chart_id: str = ""
+    title: str = "Verified Chart"
+    subtitle: str = ""
+    data_url: str = ""
+
+
+class PublishReportRequest(BaseModel):
+    filters: Dict[str, List[str]] = Field(default_factory=dict)
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    custom_title: Optional[str] = None
+    custom_note: Optional[str] = None
+    chart_images: List[ChartImagePayload] = Field(default_factory=list)
+    attachment_format: Optional[str] = None  # "pdf" | "pdf+xlsx"
+    auto_email: Optional[bool] = None
+
+
+class EmailReportRequest(BaseModel):
+    recipients: List[str] = Field(default_factory=list)
+    attachment_format: str = "pdf"  # "pdf" | "pdf+xlsx"
+    filters: Dict[str, List[str]] = Field(default_factory=dict)
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    custom_title: Optional[str] = None
+    custom_note: Optional[str] = None
+    chart_images: List[ChartImagePayload] = Field(default_factory=list)
+
+
+class EmailAutomationRuleRequest(BaseModel):
+    recipients: List[str] = Field(default_factory=list)
+    attachment_format: str = "pdf"
+    trigger_on_export: bool = False
+    enabled: bool = True
+
+
+@app.post("/api/v1/session/{session_id}/report/publish")
+async def publish_visual_report(session_id: str, body: PublishReportRequest, request: Request):
+    """
+    Compiles the active dashboard state (including captured client ECharts PNGs or headless fallbacks)
+    into a formatted PDF report, saves the artifact, and automatically dispatches email if enabled.
+    """
+    session = _get_or_restore_session(session_id, request=request)
+    has_scope = bool((body.filters and any(v for v in body.filters.values())) or body.start_date or body.end_date)
+    target_session = (
+        _build_sliced_session(
+            session=session,
+            session_id=session_id,
+            start_date=body.start_date,
+            end_date=body.end_date,
+            filters=body.filters,
+        )
+        if has_scope
+        else session
+    )
+    if not target_session.report:
+        Orchestrator.populate_syntra_deliverables(target_session)
+
+    validated_charts = decode_validated_chart_images([c.model_dump() for c in body.chart_images])
+    if not validated_charts:
+        spec = VisualGrammarEngine.build_dashboard_spec(target_session)
+        validated_charts = render_headless_charts_from_specs(spec.charts, limit=4)
+
+    custom_title = body.custom_title.strip() if body.custom_title and body.custom_title.strip() else "Verified Executive Report"
+    custom_note = body.custom_note.strip() if body.custom_note and body.custom_note.strip() else None
+
+    pdf_bytes = ReportGenerator.to_pdf_bytes(
+        report=target_session.report or {},
+        chart_images=validated_charts,
+        custom_title=custom_title,
+        custom_note=custom_note,
+    )
+    saved = STORE.save_published_report(
+        session_id=session_id,
+        title=custom_title,
+        pdf_bytes=pdf_bytes,
+        custom_note=custom_note,
+        charts_count=len(validated_charts),
+        filters=body.filters,
+        start_date=body.start_date,
+        end_date=body.end_date,
+    )
+
+    email_delivery: Optional[Dict[str, Any]] = None
+    rule = STORE.get_email_rule(session_id)
+    should_email = (
+        body.auto_email
+        if body.auto_email is not None
+        else (bool(rule.get("enabled")) and bool(rule.get("trigger_on_export")))
+    )
+    if should_email and rule.get("recipients"):
+        fmt = body.attachment_format or rule.get("attachment_format") or "pdf"
+        try:
+            email_delivery = await BRIEF_MANAGER.send_report_email(
+                session=target_session,
+                recipients=rule["recipients"],
+                attachment_format=fmt,
+                report_override=target_session.report,
+                pdf_bytes=pdf_bytes,
+                custom_title=custom_title,
+                custom_note=custom_note,
+            )
+        except Exception as exc:
+            email_delivery = {"status": "failed", "error": str(exc), "recipients": rule["recipients"]}
+
+    return {
+        **saved,
+        "pdf_url": f"/api/v1/session/{session_id}/report/published/{saved['report_id']}",
+        "email_delivery": email_delivery,
+    }
+
+
+@app.get("/api/v1/session/{session_id}/report/published/{report_id}")
+async def download_published_report(session_id: str, report_id: str, request: Request):
+    _get_or_restore_session(session_id, request=request)
+    pdf_bytes = STORE.get_published_report_bytes(session_id, report_id)
+    if not pdf_bytes:
+        raise HTTPException(status_code=404, detail="Published report PDF not found.")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="verified-report-{session_id[:8]}.pdf"'},
+    )
+
+
+@app.post("/api/v1/session/{session_id}/report/email")
+async def email_session_report(session_id: str, body: EmailReportRequest, request: Request):
+    """Generates a visual PDF report (+ optional Excel workbook) and emails it to recipients immediately."""
+    session = _get_or_restore_session(session_id, request=request)
+    has_scope = bool((body.filters and any(v for v in body.filters.values())) or body.start_date or body.end_date)
+    target_session = (
+        _build_sliced_session(
+            session=session,
+            session_id=session_id,
+            start_date=body.start_date,
+            end_date=body.end_date,
+            filters=body.filters,
+        )
+        if has_scope
+        else session
+    )
+    if not target_session.report:
+        Orchestrator.populate_syntra_deliverables(target_session)
+
+    validated_charts = decode_validated_chart_images([c.model_dump() for c in body.chart_images])
+    if not validated_charts:
+        spec = VisualGrammarEngine.build_dashboard_spec(target_session)
+        validated_charts = render_headless_charts_from_specs(spec.charts, limit=4)
+
+    custom_title = body.custom_title.strip() if body.custom_title and body.custom_title.strip() else "Verified Executive Report"
+    custom_note = body.custom_note.strip() if body.custom_note and body.custom_note.strip() else None
+    pdf_bytes = ReportGenerator.to_pdf_bytes(
+        report=target_session.report or {},
+        chart_images=validated_charts,
+        custom_title=custom_title,
+        custom_note=custom_note,
+    )
+    try:
+        return await BRIEF_MANAGER.send_report_email(
+            session=target_session,
+            recipients=body.recipients,
+            attachment_format=body.attachment_format,
+            report_override=target_session.report,
+            pdf_bytes=pdf_bytes,
+            custom_title=custom_title,
+            custom_note=custom_note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Email delivery failed: {exc}")
+
+
+@app.get("/api/v1/session/{session_id}/email-automation")
+async def get_session_email_automation(session_id: str, request: Request):
+    _get_or_restore_session(session_id, request=request)
+    return {
+        "rule": STORE.get_email_rule(session_id),
+        "email_provider": BRIEF_MANAGER.get_email_provider_status(),
+    }
+
+
+@app.put("/api/v1/session/{session_id}/email-automation")
+async def update_session_email_automation(session_id: str, body: EmailAutomationRuleRequest, request: Request):
+    _get_or_restore_session(session_id, request=request)
+    rule = STORE.upsert_email_rule(
+        session_id=session_id,
+        recipients=body.recipients,
+        attachment_format=body.attachment_format,
+        trigger_on_export=body.trigger_on_export,
+        enabled=body.enabled,
+    )
+    return {
+        "rule": rule,
+        "email_provider": BRIEF_MANAGER.get_email_provider_status(),
+    }
+
+
+@app.get("/api/v1/session/{session_id}/deliveries")
+async def list_session_deliveries(session_id: str, request: Request, limit: int = 25):
+    _get_or_restore_session(session_id, request=request)
+    return {"deliveries": STORE.list_delivery_logs(session_id, limit=limit)}
+
+
+# ── P2: dbt / Semantic-Model Export & Gated Database Connectors ──────────────
+@app.get("/api/v1/session/{session_id}/contracts/export")
+async def export_session_contracts(session_id: str, request: Request, format: str = "dbt"):
+    session = _get_or_restore_session(session_id, request=request)
+    fmt = (format or "dbt").strip().lower()
+    if fmt == "semantic":
+        yaml_text = ContractExporter.to_semantic_model_yaml(session)
+        filename = f"verified-semantic-model-{session_id[:8]}.yml"
+    else:
+        yaml_text = ContractExporter.to_dbt_schema_yaml(session)
+        filename = f"verified-dbt-schema-{session_id[:8]}.yml"
+    return Response(
+        content=yaml_text,
+        media_type="application/x-yaml; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+class ConnectorQueryRequest(BaseModel):
+    dsn: str
+    sql: str
+    max_rows: Optional[int] = 10000
+
+
+@app.get("/api/v1/connectors/status")
+async def connectors_status():
+    return get_connector_status()
+
+
+@app.post("/api/v1/connectors/preview")
+async def connector_query_preview(body: ConnectorQueryRequest, request: Request):
+    if _require_auth_enabled():
+        require_authenticated_user(request, STORE)
+    try:
+        df, meta = ReadOnlyDBConnector.fetch_dataframe(
+            dsn=body.dsn,
+            sql=body.sql,
+            max_rows=body.max_rows,
+        )
+        return {
+            **meta,
+            "columns": list(df.columns),
+            "preview_rows": df.head(50).to_dict(orient="records"),
+        }
+    except ConnectorDisabledError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except UnsafeConnectorQueryError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Connector query failed: {exc}")

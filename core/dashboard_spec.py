@@ -95,6 +95,7 @@ class KitagawaSummary(BaseModel):
     p_value: Optional[float] = None
     is_statistically_significant: Optional[bool] = None
     power_warning: Optional[str] = None
+    receipt: Dict[str, Any] = Field(default_factory=dict)
 
 
 class HITLOption(BaseModel):
@@ -172,5 +173,7 @@ class DashboardSpec(BaseModel):
     applied_date_range: Dict[str, Optional[str]] = Field(default_factory=dict)
     ingest_warnings: List[str] = Field(default_factory=list)
     learned_contracts_applied: List[str] = Field(default_factory=list)
+    auto_cleaned_checks: List[str] = Field(default_factory=list)
     ai_proposals: Dict[str, Any] = Field(default_factory=dict)
+    benchmark_summary: Dict[str, Any] = Field(default_factory=dict)
     last_repair_diff: Optional[Dict[str, Any]] = None

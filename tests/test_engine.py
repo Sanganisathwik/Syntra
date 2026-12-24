@@ -429,7 +429,7 @@ class TestEnginePipeline(unittest.TestCase):
         self.assertGreaterEqual(len(inv.get("recommendations", [])), 1)
 
         md = ReportGenerator.to_markdown(session.report)
-        self.assertIn("SYNTRA Executive Analytical Report", md)
+        self.assertIn("Executive Analytical Report", md)
         xlsx = ReportGenerator.to_excel_bytes(
             session.working_tables,
             session.report,
@@ -864,6 +864,377 @@ class TestEnginePipeline(unittest.TestCase):
 
         self.assertTrue(session.undo_last_repair())
         self.assertEqual(len(session.working_tables["Orders"]), 6)
+
+    def test_dirty_enterprise_workbook_stitching_fx_and_unpivot(self):
+        """
+        Tests messy real-world SaaS/ERP spreadsheets end-to-end:
+        - Headerless stacked blocks on the same sheet stitched instead of promoting data rows as column headers
+        - Mid-table SUBTOTAL BLOCK (MIXED FX! DO NOT SUM!) removal
+        - Mixed US/EU/INR currencies, accounting negatives, '37 sent' units, mixed %/decimals, and mixed date formats
+        - Skipping README_Dump / DEPRECATED FX rate joins
+        - Supervised Gemini + deterministic FX normalization (normalize_fx) & wide matrix unpivot (unpivot_wide) + Undo
+        """
+        import json
+
+        crm_grid = [
+            ["Account_ID", "Company", "Domain", "Market", "ICP Score", "Created"],
+            ["ACC-1101", "ZenithLabs", "zenith.co.uk", "UK", "74", "2025-11-11"],
+            ["ACC-1598", "Crest Flow", "crestflow.com", "United States", "97", "14/04/2026"],
+            [],  # Blank divider separating stacked headerless block
+            ["ACC-1583", "Pulse Works LLC", "pulseworks582.in", "India", "52", "03-Jun-2025"],
+            ["ACC-1589", "Strata Labs", "stratalabs.de", "Germany/EU", "98", "12-20-2025"],
+        ]
+        deals_grid = [
+            ["Deal_ID", "Market", "Currency_Code", "List_ACV_Local", "Discount_Pct", "Emails_Sent"],
+            ["DL-3113", "UK", "GBP", "£11,488.38", "13.8", "37 sent"],
+            ["DL-3122", "EU", "EUR", "28.840,60 €", "0.128", "34"],
+            ["DL-3473", "india", "INR", "₹19,49,731.84", "11.4%", "40 sent"],
+            ["DL-3095", "US", "USD", "($1,250.00)", "0.05", "18"],
+        ]
+        ad_spend_grid = [
+            ["Cost_Type", "Market", "Currency", "Jan-25", "Feb-25", "Mar-25", "Apr-25"],
+            ["Program Spend", "Singapore", "SGD", 2656.82, 2845.14, 2562.20, 2603.39],
+            ["SUBTOTAL BLOCK 1 (AD SPEND ONLY — MIXED FX! DO NOT SUM!)", None, None, 2656.82, None, None, None],
+            [],
+            ["Cost_Type", "Market", "Currency", "Jan-25", "Feb-25", "Mar-25", "Apr-25"],
+            ["Sales Comp", "US", "USD", 11400.0, 11400.0, 11400.0, 11400.0],
+        ]
+        fx_grid = [
+            ["Currency", "Units_Per_USD_Dec2026", "Status"],
+            ["USD", 1.0, "ACTIVE"],
+            ["GBP", 0.80, "ACTIVE"],
+            ["EUR", 0.90, "ACTIVE"],
+            ["INR", 85.0, "ACTIVE"],
+            ["SGD", 1.30, "ACTIVE"],
+        ]
+        fx_deprecated_grid = [
+            ["Currency", "Units_Per_USD_FY25", "Status"],
+            ["USD", 1.0, "DEPRECATED"],
+            ["GBP", 0.75, "DEPRECATED"],
+        ]
+        readme_grid = [
+            ["Section", "Notes"],
+            ["Overview", "Internal documentation dump only."],
+        ]
+
+        raw_tabs = {
+            "1_CRM_Accounts": crm_grid,
+            "2_Deals": deals_grid,
+            "4_Ad_Spend_WIDE_MATRIX": ad_spend_grid,
+            "6_FX_Rates_Dec2026": fx_grid,
+            "6_FX_Rates_FY25_Old": fx_deprecated_grid,
+            "README_Dump": readme_grid,
+        }
+        session = Orchestrator.ingest_and_analyze(raw_tabs)
+
+        # 1. Stacked blocks stitched cleanly -> NO bogus 1_CRM_Accounts_island_2 with 'ACC-1583' header!
+        self.assertIn("1_CRM_Accounts", session.working_tables)
+        self.assertNotIn("1_CRM_Accounts_island_2", session.working_tables)
+        self.assertEqual(len(session.working_tables["1_CRM_Accounts"]), 4)
+        self.assertIn("ACC-1583", session.working_tables["1_CRM_Accounts"]["Account_ID"].tolist())
+
+        # 2. Mixed currencies, EU decimals, INR lakh commas, accounting parens, mixed %, '37 sent', mixed dates coerced
+        deals = session.working_tables["2_Deals"]
+        self.assertAlmostEqual(float(deals.loc[0, "List_ACV_Local"]), 11488.38, places=2)
+        self.assertAlmostEqual(float(deals.loc[1, "List_ACV_Local"]), 28840.60, places=2)
+        self.assertAlmostEqual(float(deals.loc[2, "List_ACV_Local"]), 1949731.84, places=2)
+        self.assertAlmostEqual(float(deals.loc[3, "List_ACV_Local"]), -1250.00, places=2)
+        self.assertAlmostEqual(float(deals.loc[0, "Discount_Pct"]), 0.138, places=3)
+        self.assertAlmostEqual(float(deals.loc[2, "Discount_Pct"]), 0.114, places=3)
+        self.assertEqual(float(deals.loc[0, "Emails_Sent"]), 37.0)
+        self.assertEqual(int(session.working_tables["1_CRM_Accounts"]["Created"].isna().sum()), 0)
+
+        # 3. Subtotal banner stripped & stacked ad spend unified without deprecated FX / README false joins
+        ad_df = session.working_tables["4_Ad_Spend_WIDE_MATRIX"]
+        self.assertEqual(len(ad_df), 2)
+        self.assertFalse(any(j.from_table == "README_Dump" or j.to_table == "README_Dump" for j in session.joins))
+        self.assertFalse(any(j.from_table == "6_FX_Rates_FY25_Old" or j.to_table == "6_FX_Rates_FY25_Old" for j in session.joins))
+        self.assertFalse(any(not j.is_safe and j.from_col in ("Market", "Currency") for j in session.joins))
+
+        # 4. Gemini semantic cleaning + FX normalize + wide matrix unpivot HITL apply & undo
+        def mock_clean_llm(_sys, user_msg):
+            self.assertIn("4_Ad_Spend_WIDE_MATRIX", user_msg)
+            return json.dumps({
+                "alias_merges": [
+                    {
+                        "table_name": "2_Deals",
+                        "column": "Market",
+                        "canonical_value": "India",
+                        "variants": ["india"],
+                        "rationale": "Normalize lowercase market name.",
+                    }
+                ]
+            })
+
+        res = Orchestrator.populate_cleaning_proposals(session, llm_callable=mock_clean_llm, force=True)
+        self.assertIsNotNone(res)
+        self.assertGreaterEqual(res["alias_cards_count"], 1)
+        self.assertGreaterEqual(res["fx_cards_count"], 1)
+        self.assertGreaterEqual(res["unpivot_cards_count"], 1)
+
+        fx_card = next(c for c in session.review_cards if c.repair_action == "normalize_fx" and c.target_table == "2_Deals")
+        session.apply_review_resolution(fx_card.card_id, "normalize_fx")
+        Orchestrator.recompute_session(session)
+        self.assertIn("List_ACV_USD", session.working_tables["2_Deals"].columns)
+        # EUR 28840.60 / 0.90 = 32045.11
+        self.assertAlmostEqual(float(session.working_tables["2_Deals"].loc[1, "List_ACV_USD"]), 32045.11, places=1)
+
+        unpivot_card = next(c for c in session.review_cards if c.repair_action == "unpivot_wide")
+        session.apply_review_resolution(unpivot_card.card_id, "unpivot_wide")
+        Orchestrator.recompute_session(session)
+        self.assertEqual(len(session.working_tables["4_Ad_Spend_WIDE_MATRIX"]), 8)  # 2 rows * 4 month columns
+
+        self.assertTrue(session.undo_last_repair())
+        self.assertEqual(len(session.working_tables["4_Ad_Spend_WIDE_MATRIX"]), 2)
+
+    def test_contract_exporter_and_gated_readonly_db_connector(self):
+        """Verifies P2 dbt/semantic YAML contract exports and read-only DB connector safety."""
+        import os
+        import sqlite3
+        import tempfile
+        from unittest.mock import patch
+        import yaml
+        from core.contract_exporter import ContractExporter
+        from ingestion.db_connector import (
+            ConnectorDisabledError,
+            ReadOnlyDBConnector,
+            UnsafeConnectorQueryError,
+        )
+
+        df = pd.DataFrame({
+            "order_id": ["O1", "O2", "O3"],
+            "order_date": ["2026-01-01", "2026-01-02", "2026-01-03"],
+            "region": ["North", "South", "North"],
+            "revenue": [100.0, 200.0, 150.0],
+        })
+        grid = [df.columns.tolist()] + df.values.tolist()
+        session = Orchestrator.ingest_and_analyze({"Orders": grid})
+        Orchestrator.populate_syntra_deliverables(session)
+
+        dbt_yaml = yaml.safe_load(ContractExporter.to_dbt_schema_yaml(session))
+        self.assertEqual(dbt_yaml["version"], 2)
+        self.assertEqual(dbt_yaml["models"][0]["meta"]["source_table_name"], "Orders")
+        col_map = {c["name"]: c for c in dbt_yaml["models"][0]["columns"]}
+        self.assertIn("unique", col_map["order_id"]["data_tests"])
+        self.assertIn("not_null", col_map["order_id"]["data_tests"])
+
+        sem_yaml = yaml.safe_load(ContractExporter.to_semantic_model_yaml(session))
+        self.assertGreaterEqual(len(sem_yaml["metrics"]), 1)
+
+        with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
+            tmp_db = tf.name
+        try:
+            con = sqlite3.connect(tmp_db)
+            con.execute("CREATE TABLE sales (id INTEGER, amount REAL)")
+            con.execute("INSERT INTO sales VALUES (1, 99.5), (2, 120.0)")
+            con.commit()
+            con.close()
+
+            with patch.dict(os.environ, {"ENABLE_DB_CONNECTORS": "false"}):
+                with self.assertRaises(ConnectorDisabledError):
+                    ReadOnlyDBConnector.fetch_dataframe(f"sqlite:///{tmp_db}", "SELECT * FROM sales")
+
+            with patch.dict(os.environ, {"ENABLE_DB_CONNECTORS": "true"}):
+                with self.assertRaises(UnsafeConnectorQueryError):
+                    ReadOnlyDBConnector.fetch_dataframe(f"sqlite:///{tmp_db}", "DELETE FROM sales")
+                with self.assertRaises(UnsafeConnectorQueryError):
+                    ReadOnlyDBConnector.fetch_dataframe(f"sqlite:///{tmp_db}", "SELECT * FROM sales; DROP TABLE sales")
+                res_df, meta = ReadOnlyDBConnector.fetch_dataframe(
+                    f"sqlite:///{tmp_db}", "SELECT id, amount FROM sales ORDER BY id"
+                )
+                self.assertEqual(len(res_df), 2)
+                self.assertEqual(meta["driver"], "sqlite")
+        finally:
+            if os.path.exists(tmp_db):
+                os.remove(tmp_db)
+
+    def test_messy_sales_manufacturing_gtm_gate(self):
+        """
+        Regression gate mirroring real-world messy_sales_manufacturing_data:
+        catches missing COGS (no fake 99% margin), Price*Qty mismatch, boolean explosion,
+        mixed-case categories, sentinel nulls, duplicate IDs, free-text Notes exclusion,
+        2029 future dates, DRAFT PDF branding, no 'Evaluated 50/50', and clean post-repair recovery.
+        """
+        import re
+        import zlib
+        from core.chart_snapshot import render_headless_charts_from_specs
+        from core.visual_grammar import VisualGrammarEngine
+
+        rows = [
+            ["Order_ID", "Order_Date", "Product_Category", "Return_Flag", "Quantity", "Unit_Price", "Shipping_Cost", "Total_Revenue", "Notes"],
+            ["ORD-1001", "2024-02-15", "Machinery Parts", "No", 10, 1250.0, 120.0, 100.0, "Duplicate entry re-submitted by portal"],
+            ["ORD-1001", "2024-03-15", "Machinery Parts", "no", 10, 1250.0, 120.0, 100.0, "Duplicate entry re-submitted by portal"],
+            ["ORD-1002", "2024-04-10", "machinery parts", "NO", 15, 1250.0, 140.0, 150.0, "Repeat bulk order"],
+            ["ORD-1003", "2024-05-12", "Industrial Parts", "n", 12, 1250.0, 110.0, 120.0, "None"],
+            ["ORD-1004", "2024-06-18", "Industrial Parts", "N", 20, 1250.0, 150.0, 200.0, "--"],
+            ["ORD-1005", "2024-07-20", "Electronics", "False", 18, 1250.0, 130.0, 180.0, "Standard delivery confirmed"],
+            ["ORD-1006", "2024-08-14", "electronics", "Yes", 25, 1250.0, 160.0, 250.0, "Customer requested return label"],
+            ["ORD-1007", "2024-09-22", "Machinery Parts", "True", 30, 1250.0, 175.0, 300.0, "Damaged packaging reported"],
+            ["ORD-1008", "2024-10-15", "Industrial Parts", "No", 22, 1250.0, 135.0, 220.0, "None"],
+            ["ORD-1009", "2024-11-19", "None", "No", 16, 1250.0, 125.0, 160.0, "Manual adjustment"],
+            ["ORD-1010", "2024-12-08", "--", "False", 14, 1250.0, 115.0, 140.0, "Follow up required"],
+            ["ORD-1011", "2025-01-12", "Electronics", "No", None, 1250.0, 95.0, 145.0, "Quantity omitted by ERP sync"],
+            ["ORD-1012", "2029-07-31", "Machinery Parts", "No", 5, 1250.0, 50.0, 50.0, "Future placeholder record"],
+        ]
+
+        session = Orchestrator.ingest_and_analyze({"messy_sales_manufacturing_data": rows})
+
+        # 1. Domain & KPI safety: NEVER fabricate Gross Margin % from Shipping_Cost
+        kpi_names = {k.name for k in session.kpis}
+        self.assertNotIn("derived_gross_margin_pct", kpi_names)
+        self.assertIn("derived_shipping_pct_revenue", kpi_names)
+
+        # 2. All 5 dirty-data blockers must be detected & score held strictly below 0.85
+        actions = {c.repair_action for c in session.review_cards}
+        self.assertLess(session.confidence_score, 0.85)
+        self.assertFalse(session.is_autonomous())
+        self.assertIn("normalize_booleans", actions)
+        self.assertIn("normalize_casing", actions)
+        self.assertIn("clean_sentinels", actions)
+        self.assertIn("deduplicate_keep_first", actions)
+        self.assertIn("quarantine_future_dates", actions)
+        card_ids = " ".join(c.card_id for c in session.review_cards)
+        self.assertTrue("agg_invariant_" in card_ids or "math_discrepancy_" in card_ids)
+
+        # 3. Free-text 'Notes' & sentinel labels excluded from automated driver modeling & pacing dates <= 2026
+        for f in session.investigation.get("findings", []):
+            self.assertNotIn("Notes", str(f.get("title", "")))
+            self.assertNotIn("Duplicate entry re-submitted", str(f.get("plain_summary", "")))
+            self.assertNotIn("'None'", str(f.get("plain_summary", "")))
+        pacing = session.investigation.get("trend_pacing") or {}
+        if pacing.get("date_max"):
+            self.assertLessEqual(str(pacing["date_max"])[:4], "2026")
+
+        # 4. Headless charts render trajectory forecast & strip future dates cleanly
+        dash = VisualGrammarEngine.build_dashboard_spec(session)
+        chart_snaps = render_headless_charts_from_specs(dash.charts, limit=4)
+        self.assertGreaterEqual(len(chart_snaps), 1)
+        self.assertGreater(len(chart_snaps[0]["png_bytes"]), 1000)
+
+        # 5. Unreconciled PDF MUST NOT claim Verified Brief or leak 'Evaluated 50/50 (100%)'
+        import base64
+
+        pdf_bytes = ReportGenerator.to_pdf_bytes(session.report, chart_images=chart_snaps)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+        stream_chunks: list[str] = []
+        for match in re.finditer(rb"stream\r?\n(.*?)endstream", pdf_bytes, re.DOTALL):
+            raw = match.group(1).strip()
+            for candidate in (
+                lambda r: zlib.decompress(base64.a85decode(r if r.startswith(b"<~") else b"<~" + r, adobe=True)),
+                lambda r: zlib.decompress(r),
+                lambda r: r,
+            ):
+                try:
+                    stream_chunks.append(candidate(raw).decode("latin-1", errors="ignore"))
+                    break
+                except Exception:
+                    continue
+        decoded_pdf_text = "\n".join(stream_chunks)
+        self.assertIn("DRAFT", decoded_pdf_text)
+        self.assertNotIn("Verified Brief", decoded_pdf_text)
+        self.assertNotIn("Evaluated 50/50", decoded_pdf_text)
+        self.assertNotIn("$val=", decoded_pdf_text)
+
+        # 6. Apply dirty-data HITL repairs and confirm variants collapse cleanly
+        for action_target in (
+            "normalize_booleans",
+            "normalize_casing",
+            "clean_sentinels",
+            "deduplicate_keep_first",
+            "quarantine_future_dates",
+        ):
+            card = next(c for c in session.review_cards if c.repair_action == action_target)
+            session.apply_review_resolution(card.card_id, action_target)
+        Orchestrator.recompute_session(session)
+
+        repaired = session.working_tables["messy_sales_manufacturing_data"]
+        self.assertEqual(int(repaired["Order_ID"].duplicated().sum()), 0)
+        self.assertNotIn("2029", " ".join(repaired["Order_Date"].dropna().astype(str).tolist()))
+        ret_vals = set(repaired["Return_Flag"].dropna().astype(str).tolist())
+        self.assertTrue(ret_vals.issubset({"Yes", "No"}))
+
+    def test_auto_clean_safe_formatting_and_batch_undo(self):
+        """Auto-cleaning safe formatting mutates only casing/booleans/sentinels and reverts cleanly in one Undo."""
+        rows = [
+            ["Order_ID", "Order_Date", "Category", "Return_Flag", "Revenue"],
+            ["O1", "2025-01-01", "Parts", "No", 100.0],
+            ["O1", "2025-01-02", "parts", "no", 200.0],
+            ["O2", "2025-01-03", "Parts", "n", 150.0],
+            ["O3", "2025-01-04", "--", "Yes", 120.0],
+            ["O4", "2025-01-05", "Electronics", "True", 180.0],
+            ["O5", "2025-01-06", "Electronics", "False", 190.0],
+        ]
+        session = Orchestrator.ingest_and_analyze({"tbl": rows})
+        applied = session.apply_safe_formatting_repairs()
+        self.assertGreaterEqual(len(applied), 2)
+        cleaned = session.working_tables["tbl"]
+        # High-stakes duplicate Order_ID O1 MUST remain untouched (still 6 rows)
+        self.assertEqual(len(cleaned), 6)
+        self.assertTrue(set(cleaned["Return_Flag"].dropna().astype(str)).issubset({"Yes", "No"}))
+        self.assertIn("apply_safe_formatting_batch", [e.get("action") for e in session.execution_ledger.to_list()])
+
+        # Atomic Undo reverts the whole batch cleanly
+        self.assertTrue(session.undo_last_repair())
+        reverted = session.working_tables["tbl"]
+        self.assertIn("no", set(reverted["Return_Flag"].dropna().astype(str)))
+
+    def test_universal_data_sanity_checks_and_repair_all(self):
+        """
+        Adversarial 10-trap sanity benchmark: verifies detection of temporal inversions,
+        negative quantities, >100% discounts, >25x decimal-shift price typos, future dates,
+        duplicates, boolean/casing/sentinel dirt, AND 1-click Repair All + atomic Undo.
+        """
+        rows = [
+            ["Order_ID", "Order_Date", "Ship_Date", "Category", "Return_Flag", "Quantity", "Unit_Price", "Discount_Pct", "Total_Revenue"],
+            ["O1", "2025-01-05", "2025-01-08", "Parts", "No", 10, 100.0, 5.0, 1000.0],
+            ["O1", "2025-01-05", "2025-01-08", "Parts", "no", 10, 100.0, 5.0, 1000.0],
+            ["O2", "2025-01-10", "2025-01-03", "parts", "n", 8, 100.0, 5.0, 800.0],       # Ship_Date < Order_Date
+            ["O3", "2025-01-12", "2025-01-15", "Parts", "N", -15, 100.0, 5.0, 1500.0],     # Negative quantity
+            ["O4", "2025-01-14", "2025-01-17", "Electronics", "False", 12, 100.0, 140.0, 1200.0],  # Discount > 100
+            ["O5", "2025-01-18", "2025-01-20", "Electronics", "Yes", 6, 125000.0, 10.0, 600.0],    # 1250x price outlier
+            ["O6", "2025-01-22", "2025-01-24", "--", "True", 5, 100.0, 5.0, 500.0],                # Sentinel null
+            ["O7", "2025-01-25", "2025-01-28", "Parts", "No", 7, 102.0, 5.0, 714.0],
+            ["O8", "2025-02-01", "2025-02-04", "Parts", "No", 9, 98.0, 5.0, 882.0],
+            ["O9", "2025-02-05", "2025-02-08", "Electronics", "No", 11, 101.0, 5.0, 1111.0],
+            ["O10", "2025-02-10", "2025-02-12", "Parts", "No", 14, 99.0, 5.0, 1386.0],
+            ["O11", "2025-02-15", "2025-02-18", "Parts", "No", 16, 100.0, 5.0, 1600.0],
+            ["O12", "2025-02-20", "2025-02-23", "Parts", "No", 13, 100.0, 5.0, 1300.0],
+            ["O13", "2025-02-25", "2025-02-28", "Parts", "No", None, 100.0, 5.0, 900.0],           # Incomplete metric
+            ["O14", "2029-12-31", "2030-01-04", "Parts", "No", 4, 100.0, 5.0, 400.0],              # Future date
+        ]
+        session = Orchestrator.ingest_and_analyze({"ops_dirty": rows})
+        actions = {c.repair_action for c in session.review_cards}
+        card_ids = " ".join(c.card_id for c in session.review_cards)
+
+        self.assertLess(session.confidence_score, 0.85)
+        self.assertIn("temporal_logic_", card_ids)
+        self.assertIn("range_violation_", card_ids)
+        self.assertIn("scale_shift_outlier_", card_ids)
+        self.assertIn("normalize_booleans", actions)
+        self.assertIn("normalize_casing", actions)
+        self.assertIn("clean_sentinels", actions)
+        self.assertIn("deduplicate_keep_first", actions)
+        self.assertIn("quarantine_future_dates", actions)
+
+        # Single-click Repair All fixes all open traps cleanly
+        repaired_titles = session.apply_all_repairs(policy="all_recommended")
+        self.assertGreaterEqual(len(repaired_titles), 6)
+        unresolved = [c for c in session.review_cards if c.card_id not in session.resolved_reviews]
+        self.assertEqual(len(unresolved), 0)
+        self.assertGreaterEqual(session.confidence_score, 0.90)
+        self.assertTrue(session.is_autonomous())
+
+        clean_df = session.working_tables["ops_dirty"]
+        self.assertEqual(int(clean_df["Order_ID"].duplicated().sum()), 0)
+        self.assertTrue((pd.to_numeric(clean_df["Quantity"], errors="coerce").dropna() >= 0).all())
+        self.assertTrue((pd.to_numeric(clean_df["Discount_Pct"], errors="coerce").dropna() <= 100).all())
+        self.assertLess(float(pd.to_numeric(clean_df["Unit_Price"], errors="coerce").max()), 500.0)
+        self.assertNotIn("2029", " ".join(clean_df["Order_Date"].dropna().astype(str).tolist()))
+
+        # Atomic Undo reverts the entire Repair All batch back to raw dirty table
+        self.assertTrue(session.undo_last_repair())
+        reverted_df = session.working_tables["ops_dirty"]
+        self.assertGreater(float(pd.to_numeric(reverted_df["Unit_Price"], errors="coerce").max()), 10000.0)
 
 
 if __name__ == "__main__":

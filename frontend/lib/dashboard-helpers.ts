@@ -43,7 +43,7 @@ export function shiftIsoDate(isoDate: string, deltaDays: number): string {
 export function buildReportExportUrl(
   apiBaseUrl: string,
   sessionId: string,
-  format: "markdown" | "xlsx" | "json" = "markdown",
+  format: "markdown" | "xlsx" | "json" | "pdf" = "markdown",
   filters?: Record<string, string[]>,
   dateRange?: { start_date?: string; end_date?: string }
 ): string {

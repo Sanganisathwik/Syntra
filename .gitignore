@@ -29,12 +29,13 @@ frontend/*.tsbuildinfo
 frontend/next-env.d.ts
 node_modules/
 
-# Ephemeral session caches, SQLite memory & scratch outputs
+# Ephemeral session caches, persistent local DB/artifacts & scratch outputs
 *.sqlite
 *.sqlite3
 *.db
 *.parquet
 syntra_cache/
+data/
 tmp/
 *.log
 

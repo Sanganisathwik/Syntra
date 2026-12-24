@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "SYNTRA — Autonomous AI Data Analyst",
+  title: "Verified — Autonomous AI Data Analyst",
   description:
-    "Autonomous AI Data Analyst with mathematical invariants, HITL repairs, and DuckDB speed.",
+    "Verified Autonomous AI Data Analyst with mathematical receipts, HITL repairs, and 100% golden eval accuracy.",
 };
 
 export default function RootLayout({
@@ -14,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="h-full antialiased">
-      <body className="min-h-full bg-[#f8f7f3] text-[#171717] font-sans selection:bg-[#4f46e5]/20">
+      <body className="min-h-full overflow-x-clip bg-[#f8fafc] text-[#0f172a] font-sans selection:bg-[#0f766e]/20">
         {children}
       </body>
     </html>

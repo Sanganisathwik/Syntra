@@ -4,16 +4,28 @@ Determines business archetype and matches against industry taxonomy.
 """
 
 import re
-from typing import Dict, List, Any, Tuple
+from typing import Dict, List, Any, Optional, Tuple
 
 
 class BusinessDomain:
     B2B_SAAS = "B2B_SAAS"
     ECOMMERCE_RETAIL = "ECOMMERCE_RETAIL"
+    INDUSTRIAL_MANUFACTURING = "INDUSTRIAL_MANUFACTURING"
     DIGITAL_MARKETING = "DIGITAL_MARKETING"
     FINANCE_ACCOUNTING = "FINANCE_ACCOUNTING"
     OPERATIONS_LOGISTICS = "OPERATIONS_LOGISTICS"
     GENERAL = "GENERAL_ANALYTICS"
+
+
+DOMAIN_DISPLAY_LABELS = {
+    BusinessDomain.B2B_SAAS: "B2B SaaS & Revenue",
+    BusinessDomain.ECOMMERCE_RETAIL: "E-Commerce & Retail",
+    BusinessDomain.INDUSTRIAL_MANUFACTURING: "Industrial & Commercial Sales",
+    BusinessDomain.DIGITAL_MARKETING: "Digital Marketing & Growth",
+    BusinessDomain.FINANCE_ACCOUNTING: "Finance & Accounting",
+    BusinessDomain.OPERATIONS_LOGISTICS: "Supply Chain & Logistics",
+    BusinessDomain.GENERAL: "General Analytics",
+}
 
 
 DOMAIN_TAXONOMY = {
@@ -43,6 +55,16 @@ DOMAIN_TAXONOMY = {
             "gross margin percentage", "unit price", "rating"
         ],
         "guardrail_kpis": ["returns count", "out of stock count", "refund amount", "cogs", "tax"]
+    },
+    BusinessDomain.INDUSTRIAL_MANUFACTURING: {
+        "keywords": [
+            "manufacturing", "machinery", "industrial", "factory", "plant", "part",
+            "batch", "lot", "scrap", "defect", "bom", "unit price", "quantity",
+            "shipping cost", "return flag", "total revenue"
+        ],
+        "primary_north_star": ["total revenue", "revenue", "total sales", "output_value"],
+        "efficiency_kpis": ["aov", "unit price", "shipping pct of revenue", "defect rate"],
+        "guardrail_kpis": ["return flag", "defect rate", "scrap", "shipping cost"]
     },
     BusinessDomain.DIGITAL_MARKETING: {
         "keywords": [
@@ -81,6 +103,13 @@ DOMAIN_TAXONOMY = {
 
 
 class DomainClassifier:
+    @staticmethod
+    def display_label(domain: Optional[str]) -> str:
+        key = str(domain or "").strip().upper()
+        if key in DOMAIN_DISPLAY_LABELS:
+            return DOMAIN_DISPLAY_LABELS[key]
+        return key.replace("_", " ").title() or "General Analytics"
+
     @classmethod
     def classify_domain(cls, table_names: List[str], column_names: List[str]) -> Tuple[str, float]:
         """

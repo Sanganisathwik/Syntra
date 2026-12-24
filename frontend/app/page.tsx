@@ -5,10 +5,12 @@ import { useRouter } from "next/navigation";
 import { useAnalysisStream } from "@/hooks/useAnalysisStream";
 import { OmniSourceLauncher } from "@/components/OmniSourceLauncher";
 import { CoreHero } from "@/components/ui/syntra-hero";
+import { AccountModal } from "@/components/AccountModal";
 
 export default function LandingPage() {
   const router = useRouter();
   const [objective, setObjective] = useState("");
+  const [accountOpen, setAccountOpen] = useState(false);
   const [lastOpts, setLastOpts] = useState<{
     files?: File[];
     url?: string;
@@ -21,6 +23,14 @@ export default function LandingPage() {
     schemaInfo,
     confidenceScore,
     spec,
+    benchmark,
+    authUser,
+    workspaces,
+    registerUser,
+    loginUser,
+    logoutUser,
+    deleteWorkspace,
+    deleteAccount,
     startAnalysis,
     previewIngestion,
   } = useAnalysisStream();
@@ -49,6 +59,9 @@ export default function LandingPage() {
     <>
       <CoreHero
         confidenceScore={spec?.confidence_score ?? confidenceScore}
+        benchmark={spec?.benchmark_summary ?? benchmark}
+        authUser={authUser}
+        onOpenAuth={() => setAccountOpen(true)}
         onPrimaryAction={scrollToWorkspace}
         onSecondaryAction={() => {
           scrollToWorkspace();
@@ -58,9 +71,9 @@ export default function LandingPage() {
 
       <section
         id="workspace"
-        className="border-t border-[#d9d6d0]/70 bg-[#f8f7f3] py-12 pb-20 text-[#171717]"
+        className="flex min-h-[100dvh] w-full flex-col overflow-x-clip border-t border-[#e2e8f0] bg-[#f8fafc] py-6 text-[#0f172a] sm:py-8 lg:py-10"
       >
-        <div className="mx-auto max-w-7xl space-y-4 px-4 sm:px-6 lg:px-8">
+        <div className="flex w-full flex-1 flex-col gap-4 px-5 sm:px-8 lg:px-14">
           <OmniSourceLauncher
             stage={stage}
             domain={spec?.domain || schemaInfo?.domain}
@@ -103,6 +116,19 @@ export default function LandingPage() {
           )}
         </div>
       </section>
+
+      <AccountModal
+        open={accountOpen}
+        onClose={() => setAccountOpen(false)}
+        authUser={authUser}
+        workspaces={workspaces}
+        onRegister={registerUser}
+        onLogin={loginUser}
+        onLogout={logoutUser}
+        onOpenWorkspace={(id) => router.push(`/results/${id}`)}
+        onDeleteWorkspace={deleteWorkspace}
+        onDeleteAccount={deleteAccount}
+      />
     </>
   );
 }

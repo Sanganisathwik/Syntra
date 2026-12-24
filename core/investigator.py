@@ -16,6 +16,39 @@ from core.type_fingerprinter import ColumnProfile, ColumnRole
 class AutonomousInvestigator:
     """Runs automated multi-angle analytical investigations on working tables."""
 
+    _SENTINEL_STRINGS = {"none", "--", "n/a", "na", "null", "nan", ""}
+    _FREE_TEXT_KWS = ("note", "comment", "description", "remark", "memo", "feedback", "reason", "detail")
+    _STOPWORD_TOKENS = {"derived", "per", "avg", "total", "pct", "rate", "num", "cnt", "val", "sum", "count"}
+
+    @staticmethod
+    def _fmt_val(val: float, format_type: str = "NUMBER") -> str:
+        if format_type == "CURRENCY":
+            return f"${val:,.2f}"
+        if format_type == "PERCENTAGE":
+            return f"{val:,.2f}%"
+        if abs(val - round(val)) < 1e-6:
+            return f"{int(round(val)):,}"
+        return f"{val:,.2f}"
+
+    @classmethod
+    def _is_valid_business_dim(cls, df: pd.DataFrame, col: str, prof: ColumnProfile) -> bool:
+        if prof.role != ColumnRole.DIMENSION or col not in df.columns:
+            return False
+        if not (2 <= prof.summary_stats.get("n_unique", 0) <= 40):
+            return False
+        if any(fk in col.lower() for fk in cls._FREE_TEXT_KWS):
+            return False
+        sample_vals = df[col].dropna().astype(str).head(40)
+        if len(sample_vals) > 0 and float(sample_vals.str.split().str.len().mean()) > 4.2:
+            return False
+        return True
+
+    @classmethod
+    def _filter_non_sentinel(cls, df: pd.DataFrame, col: str) -> pd.DataFrame:
+        s = df[col].astype(str).str.strip()
+        mask = df[col].notna() & (~s.str.lower().isin(cls._SENTINEL_STRINGS))
+        return df[mask]
+
     @classmethod
     def _pick_target_kpi(
         cls,
@@ -24,13 +57,29 @@ class AutonomousInvestigator:
     ) -> Optional[KPICandidate]:
         if not kpis:
             return None
+        import re as _re
         obj_low = (objective or "").lower()
-        for kpi in kpis:
-            tokens = [t for t in kpi.name.lower().replace("_", " ").split() if len(t) >= 3]
-            if tokens and any(tok in obj_low for tok in tokens):
+        ordered = sorted(
+            kpis,
+            key=lambda k: (
+                k.role != "NORTH_STAR",
+                k.format_type != "CURRENCY",
+                k.metric_type != "ADDITIVE",
+                -k.priority_score,
+            ),
+        )
+        for kpi in ordered:
+            tokens = [
+                t for t in kpi.name.lower().replace("_", " ").split()
+                if len(t) >= 3 and t not in cls._STOPWORD_TOKENS
+            ]
+            if tokens and any(_re.search(rf"\b{_re.escape(tok)}\b", obj_low) for tok in tokens):
                 if kpi.metric_type == "ADDITIVE" or kpi.role in ("NORTH_STAR", "EFFICIENCY"):
                     return kpi
-        return next((k for k in kpis if k.role == "NORTH_STAR"), kpis[0])
+        return next(
+            (k for k in ordered if k.role == "NORTH_STAR" and k.format_type == "CURRENCY"),
+            next((k for k in ordered if k.role == "NORTH_STAR"), ordered[0]),
+        )
 
     @classmethod
     def _compute_trend_pacing(
@@ -39,6 +88,7 @@ class AutonomousInvestigator:
         tbl_prof: Dict[str, ColumnProfile],
         metric_col: str,
         kpi_name: str,
+        format_type: str = "NUMBER",
     ) -> Optional[Dict[str, Any]]:
         """Computes verified daily run-rate, recent velocity, and target milestone timelines."""
         if metric_col not in df.columns or df.empty:
@@ -55,6 +105,13 @@ class AutonomousInvestigator:
         valid = pd.DataFrame({"dt": dts, "val": vals}).dropna()
         if valid.empty:
             return None
+
+        # Quarantine corrupt future-dated rows (> now + 1 day) from historical velocity & pacing
+        cutoff_dt = pd.Timestamp.now() + pd.Timedelta(days=1)
+        hist_valid = valid[valid["dt"] <= cutoff_dt]
+        excluded_future_rows = int(len(valid) - len(hist_valid)) if len(hist_valid) >= 5 else 0
+        if len(hist_valid) >= 5:
+            valid = hist_valid
 
         min_dt = valid["dt"].min()
         max_dt = valid["dt"].max()
@@ -77,7 +134,10 @@ class AutonomousInvestigator:
         complete_total = float(complete_series.sum())
         daily_avg = complete_total / complete_span_days
 
-        if len(complete_series) >= 14:
+        if len(complete_series) >= 60:
+            recent_rate = float(complete_series.iloc[-30:].mean())
+            prior_rate = float(complete_series.iloc[-60:-30].mean())
+        elif len(complete_series) >= 14:
             recent_rate = float(complete_series.iloc[-7:].mean())
             prior_rate = float(complete_series.iloc[-14:-7].mean())
         elif len(complete_series) >= 4:
@@ -88,11 +148,13 @@ class AutonomousInvestigator:
             recent_rate = daily_avg
             prior_rate = daily_avg
 
-        velocity_pct = (
-            ((recent_rate - prior_rate) / abs(prior_rate)) * 100.0
-            if abs(prior_rate) > 1e-9
-            else 0.0
-        )
+        if abs(prior_rate) > max(1e-9, 0.10 * abs(daily_avg)):
+            velocity_pct = ((recent_rate - prior_rate) / abs(prior_rate)) * 100.0
+        elif abs(daily_avg) > 1e-9:
+            velocity_pct = ((recent_rate - daily_avg) / abs(daily_avg)) * 100.0
+        else:
+            velocity_pct = 0.0
+        velocity_pct = max(-250.0, min(250.0, velocity_pct))
         velocity_label = (
             "Accelerating" if velocity_pct >= 5.0 else ("Slowing" if velocity_pct <= -5.0 else "Steady")
         )
@@ -110,10 +172,12 @@ class AutonomousInvestigator:
 
         return {
             "kpi_name": kpi_name,
+            "format_type": format_type,
             "metric_col": metric_col,
             "date_col": date_col,
             "date_min": min_dt.strftime("%Y-%m-%d"),
             "date_max": max_dt.strftime("%Y-%m-%d"),
+            "excluded_future_rows": excluded_future_rows,
             "active_span_days": span_days,
             "complete_days_used": complete_span_days,
             "excluded_incomplete_trailing_date": excluded_trailing_date,
@@ -143,10 +207,13 @@ class AutonomousInvestigator:
         total_sum = float(num_vals.sum())
 
         for dim_col in dim_cols[:3]:
-            grp = (
-                pd.DataFrame({"dim": df[dim_col].astype(str), "val": num_vals})
+            clean_sub = cls._filter_non_sentinel(df, dim_col)
+            grp_df = (
+                pd.DataFrame({"dim": clean_sub[dim_col].astype(str).str.strip(), "val": num_vals.reindex(clean_sub.index)})
                 .dropna()
-                .groupby("dim")["val"]
+            )
+            grp = (
+                grp_df.groupby("dim")["val"]
                 .agg(["sum", "count"])
                 .sort_values("sum", ascending=False)
             )
@@ -190,10 +257,11 @@ class AutonomousInvestigator:
             dim_cols[0] if dim_cols else None,
         )
         if prod_dim:
+            clean_prod = cls._filter_non_sentinel(df, prod_dim)
             if vol_col:
-                vol_series = pd.to_numeric(df[vol_col], errors="coerce")
+                vol_series = pd.to_numeric(clean_prod[vol_col], errors="coerce")
                 pgrp = (
-                    pd.DataFrame({"item": df[prod_dim].astype(str), "vol": vol_series})
+                    pd.DataFrame({"item": clean_prod[prod_dim].astype(str).str.strip(), "vol": vol_series})
                     .dropna()
                     .groupby("item")["vol"]
                     .sum()
@@ -207,7 +275,7 @@ class AutonomousInvestigator:
                         "volume_col": vol_col,
                     }
             else:
-                cnt_grp = df[prod_dim].astype(str).value_counts()
+                cnt_grp = clean_prod[prod_dim].astype(str).str.strip().value_counts()
                 if not cnt_grp.empty:
                     out["highest_sold_item"] = {
                         "dimension": prod_dim,
@@ -227,6 +295,7 @@ class AutonomousInvestigator:
         anomalies: Optional[List[Dict[str, Any]]] = None,
         objective: Optional[str] = None,
         unresolved_hitl_count: int = 0,
+        unresolved_hitl_titles: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         target_kpi = cls._pick_target_kpi(kpis, objective)
         findings: List[Dict[str, Any]] = []
@@ -251,20 +320,32 @@ class AutonomousInvestigator:
             else target_kpi.name
         )
 
-        # 1. Hypothesis Tests & Concentration across up to 4 Categorical Dimensions
+        # 1. Hypothesis Tests & Concentration across up to 4 Business Dimensions
         dim_cols = [
             c for c, p in tbl_prof.items()
-            if p.role == ColumnRole.DIMENSION
-            and c in df.columns
-            and 2 <= p.summary_stats.get("n_unique", 0) <= 15
+            if cls._is_valid_business_dim(df, c, p)
         ]
+        # Prefer high-signal business columns over generic flags
+        dim_cols.sort(
+            key=lambda c: (
+                0
+                if any(kw in c.lower() for kw in ("product", "category", "region", "market", "branch", "channel", "segment", "tier", "country"))
+                else 1
+            )
+        )
 
         suppressed_weak_count = 0
         if metric_col in df.columns:
             raw_tests: List[Dict[str, Any]] = []
+            dim_exclusion_counts: Dict[str, int] = {}
             for dim_col in dim_cols[:4]:
-                test_res = StatisticalCore.run_group_comparison(df, dim_col, metric_col)
+                clean_dim_df = cls._filter_non_sentinel(df, dim_col)
+                valid_pair_df = clean_dim_df.dropna(subset=[metric_col])
+                excl_n = max(0, len(df) - len(valid_pair_df))
+                dim_exclusion_counts[dim_col] = excl_n
+                test_res = StatisticalCore.run_group_comparison(valid_pair_df, dim_col, metric_col)
                 if "error" not in test_res:
+                    test_res["excluded_null_rows"] = excl_n
                     raw_tests.append(test_res)
 
             # Benjamini-Hochberg FDR adjustment for multiple hypothesis testing
@@ -284,7 +365,8 @@ class AutonomousInvestigator:
                 hi = test_res["highest_group"]
                 lo = test_res["lowest_group"]
                 min_group_n = min(int(hi.get("n", 0)), int(lo.get("n", 0)))
-                n_total = int(df[[test_res["group_col"], metric_col]].dropna().shape[0])
+                excl_rows = int(test_res.get("excluded_null_rows", 0))
+                n_total = max(0, len(df) - excl_rows)
                 test_res["n_total"] = n_total
                 test_res["min_group_n"] = min_group_n
                 test_res["is_significant"] = bool(adj_p < 0.05 and min_group_n >= 3)
@@ -295,10 +377,13 @@ class AutonomousInvestigator:
                     suppressed_weak_count += 1
                     continue
 
+                hi_fmt = cls._fmt_val(float(hi["mean"]), target_kpi.format_type)
+                lo_fmt = cls._fmt_val(float(lo["mean"]), target_kpi.format_type)
+                excl_note = f"; {excl_rows:,} null/blank rows excluded" if excl_rows > 0 else ""
                 sig_text = (
-                    f"statistically reliable difference ({test_res['test_name']}, n={n_total}, p_adj={adj_p:.4f}, {test_res['effect_label']}={test_res['effect_size']:.2f})"
+                    f"statistically reliable difference ({test_res['test_name']}, n={n_total:,}, p_adj={adj_p:.4f}, {test_res['effect_label']}={test_res['effect_size']:.2f}{excl_note})"
                     if test_res["is_significant"]
-                    else f"moderate spread (n={n_total}, p_adj={adj_p:.4f} — sample variation not ruled out)"
+                    else f"moderate spread (n={n_total:,}, p_adj={adj_p:.4f}{excl_note} — sample variation not ruled out)"
                 )
                 findings.append({
                     "finding_id": f"seg_{test_res['group_col']}",
@@ -311,12 +396,13 @@ class AutonomousInvestigator:
                         else f"{test_res['group_col']} shows notable differences in {target_kpi.display_name}"
                     ),
                     "plain_summary": (
-                        f"'{hi['group']}' averages {hi['mean']:,.2f} per record ({hi['n']} records) compared with "
-                        f"'{lo['group']}' at {lo['mean']:,.2f} ({lo['n']} records) across {n_total} total records."
+                        f"'{hi['group']}' averages {hi_fmt} per record ({hi['n']:,} records) compared with "
+                        f"'{lo['group']}' at {lo_fmt} ({lo['n']:,} records) across {n_total:,} valid records"
+                        + (f" ({excl_rows:,} blank/sentinel rows excluded)." if excl_rows > 0 else ".")
                     ),
                     "evidence": (
-                        f"n={n_total}: Highest mean in '{hi['group']}' ({hi['mean']:,.2f}, n={hi['n']}) vs. "
-                        f"lowest in '{lo['group']}' ({lo['mean']:,.2f}, n={lo['n']}); {sig_text}."
+                        f"Metric={target_kpi.display_name}, n={n_total:,}: Highest avg in '{hi['group']}' ({hi_fmt}, n={hi['n']:,}) vs. "
+                        f"lowest in '{lo['group']}' ({lo_fmt}, n={lo['n']:,}); {sig_text}."
                     ),
                     "is_significant": test_res["is_significant"],
                     "next_action": f"Compare '{lo['group']}' against '{hi['group']}' in Visual Analytics or ask the AI Analyst what differentiates them.",
@@ -332,9 +418,10 @@ class AutonomousInvestigator:
         ]
         if dim_cols and eff_synthetics:
             top_dim = dim_cols[0]
+            clean_eff_df = cls._filter_non_sentinel(df, top_dim)
             for eff in eff_synthetics[:2]:
                 c1, c2 = eff.source_columns
-                tmp = df[[top_dim, c1, c2]].copy()
+                tmp = clean_eff_df[[top_dim, c1, c2]].copy()
                 tmp[c1] = pd.to_numeric(tmp[c1], errors="coerce")
                 if eff.is_count_distinct_denom or not pd.api.types.is_numeric_dtype(tmp[c2]):
                     grp = tmp.dropna(subset=[top_dim, c1]).groupby(top_dim).agg(_n=(c1, "sum"), _d=(c2, "nunique")).reset_index()
@@ -345,6 +432,8 @@ class AutonomousInvestigator:
                 if len(grp) >= 2:
                     if eff.name == "derived_gross_margin_pct":
                         grp["_val"] = np.where(grp["_n"] != 0, ((grp["_n"] - grp["_d"]) / grp["_n"]) * 100.0, 0.0)
+                    elif eff.name == "derived_shipping_pct_revenue":
+                        grp["_val"] = np.where(grp["_d"] != 0, (grp["_n"] / grp["_d"]) * 100.0, 0.0)
                     else:
                         grp["_val"] = grp["_n"] / grp["_d"]
                     grp = grp.sort_values("_val", ascending=False)
@@ -352,18 +441,21 @@ class AutonomousInvestigator:
                     worst_row = grp.iloc[-1]
                     ratio_gap = float(best_row["_val"]) / float(worst_row["_val"]) if float(worst_row["_val"]) > 0 else 0.0
                     if ratio_gap >= 1.5 or eff.format_type == "PERCENTAGE":
+                        best_fmt = cls._fmt_val(float(best_row["_val"]), eff.format_type)
+                        worst_fmt = cls._fmt_val(float(worst_row["_val"]), eff.format_type)
+                        n_eff = int(len(tmp.dropna()))
                         findings.append({
                             "finding_id": f"eff_{eff.name}_{top_dim}",
                             "category": "EFFICIENCY_DISPARITY",
                             "severity": "high" if ratio_gap >= 3.0 else "medium",
-                            "n_samples": int(len(tmp.dropna())),
+                            "n_samples": n_eff,
                             "title": f"{eff.display_name} varies strongly across {top_dim}",
                             "plain_summary": (
-                                f"'{best_row[top_dim]}' runs at {best_row['_val']:,.2f} vs. '{worst_row[top_dim]}' at {worst_row['_val']:,.2f} across {int(len(tmp.dropna()))} records."
+                                f"'{best_row[top_dim]}' runs at {best_fmt} vs. '{worst_row[top_dim]}' at {worst_fmt} across {n_eff:,} records."
                             ),
                             "evidence": (
-                                f"n={int(len(tmp.dropna()))}: '{best_row[top_dim]}' averages {best_row['_val']:,.2f} vs. "
-                                f"'{worst_row[top_dim]}' at {worst_row['_val']:,.2f}"
+                                f"Metric={eff.display_name}, n={n_eff:,}: '{best_row[top_dim]}' averages {best_fmt} vs. "
+                                f"'{worst_row[top_dim]}' at {worst_fmt}"
                                 + (f" ({ratio_gap:.1f}x spread)." if ratio_gap >= 1.5 else ".")
                             ),
                             "is_significant": True,
@@ -374,8 +466,8 @@ class AutonomousInvestigator:
                                 "priority": "P1",
                                 "title": f"Audit unit cost on '{best_row[top_dim]}' ({eff.display_name})",
                                 "rationale": (
-                                    f"'{best_row[top_dim]}' runs at {best_row['_val']:,.2f} per unit compared to "
-                                    f"{worst_row['_val']:,.2f} on '{worst_row[top_dim]}'."
+                                    f"'{best_row[top_dim]}' runs at {best_fmt} per unit compared to "
+                                    f"{worst_fmt} on '{worst_row[top_dim]}'."
                                 ),
                                 "expected_impact": "High cost-reduction leverage if volume can be rebalanced or rates renegotiated.",
                                 "assumption": "Assumes comparable service levels/route complexity across segments.",
@@ -418,18 +510,33 @@ class AutonomousInvestigator:
         if kitagawa_drivers and "dimension" in kitagawa_drivers:
             kd = kitagawa_drivers
             n_kit = int((kd.get("sample_size_t0") or 0) + (kd.get("sample_size_t1") or 0))
+            kd_fmt = str(kd.get("format_type") or target_kpi.format_type)
+            num_name = str(kd.get("numerator") or target_kpi.display_name)
+            den_name = "record" if kd.get("denominator") == "_tx_count" else str(kd.get("denominator") or "unit")
+            rate_label = f"{num_name} per {den_name}"
+            r_before = cls._fmt_val(float(kd["overall_rate_before"]), kd_fmt)
+            r_after = cls._fmt_val(float(kd["overall_rate_after"]), kd_fmt)
+            excl_kd = int(kd.get("excluded_rows") or 0)
+            period_window = (
+                f" ({kd['period_t0']} vs. {kd['period_t1']})"
+                if kd.get("period_t0") and kd.get("period_t1")
+                else ""
+            )
             findings.append({
                 "finding_id": "kitagawa_root_cause",
                 "category": "ROOT_CAUSE_DECOMPOSITION",
                 "severity": "high" if kd.get("is_statistically_significant") else "medium",
                 "n_samples": n_kit,
-                "title": f"Likely contributor to period shift: {kd.get('primary_driver')} ({kd.get('dimension')})",
+                "title": f"Likely contributor to {rate_label} shift: {kd.get('primary_driver')} ({kd.get('dimension')})",
                 "plain_summary": (
-                    f"Average rate moved from {kd['overall_rate_before']:,.2f} to {kd['overall_rate_after']:,.2f} across {n_kit} records, "
-                    f"mostly associated with {str(kd.get('primary_driver', 'segment shifts')).lower()}."
+                    f"{rate_label} moved from {r_before} to {r_after}{period_window} across {n_kit:,} records"
+                    + (f" ({excl_kd:,} blank/sentinel rows excluded)" if excl_kd > 0 else "")
+                    + f", mostly associated with {str(kd.get('primary_driver', 'segment shifts')).lower()}."
                 ),
                 "evidence": (
-                    f"n={n_kit} (t0={kd.get('sample_size_t0')}, t1={kd.get('sample_size_t1')}): Rate shifted from {kd['overall_rate_before']:,.2f} to {kd['overall_rate_after']:,.2f} "
+                    f"Metric={rate_label}, n={n_kit:,} (t0={kd.get('sample_size_t0')}, t1={kd.get('sample_size_t1')})"
+                    + (f", excluded={excl_kd:,}" if excl_kd > 0 else "")
+                    + f": Shifted from {r_before} to {r_after} "
                     f"(Net Δ={kd['total_variance']:+,.2f}: Rate={kd['total_rate_effect']:+,.2f}, "
                     f"Mix={kd['total_mix_effect']:+,.2f}, Interaction={kd['total_interaction_effect']:+,.2f}). "
                     + (kd["power_warning"] if kd.get("power_warning") else f"p={kd.get('p_value')}")
@@ -440,8 +547,8 @@ class AutonomousInvestigator:
             if kd.get("total_rate_effect", 0) < 0:
                 recommendations.append({
                     "priority": "P1",
-                    "title": f"Investigate negative within-segment rate shift across {kd['dimension']}",
-                    "rationale": f"Within-segment rate effect contributed {kd['total_rate_effect']:+,.2f} to overall rate variance.",
+                    "title": f"Investigate negative within-segment {rate_label} shift across {kd['dimension']}",
+                    "rationale": f"Within-segment rate effect contributed {kd['total_rate_effect']:+,.2f} to overall variance across {n_kit:,} records.",
                     "expected_impact": "Recovers unit economics by addressing discounting, pricing, or conversion decay.",
                     "assumption": "Verify unresolved data-quality flags before acting on period comparisons.",
                 })
@@ -451,20 +558,28 @@ class AutonomousInvestigator:
                 "finding_id": "time_anomalies",
                 "category": "ANOMALY_DETECTION",
                 "severity": "medium",
-                "title": f"Detected {len(anomalies)} time-series anomaly point(s)",
+                "title": f"Detected {len(anomalies)} {target_kpi.display_name} time-series anomaly point(s)",
                 "evidence": "; ".join(
-                    f"{a['index']} ({a['direction']}, val={a['value']:,.2f}, Z={a['z_score']:+.2f})"
+                    f"{str(a['index'])[:10]} ({a['direction']}, val={cls._fmt_val(float(a['value']), target_kpi.format_type)}, Z={float(a['z_score']):+.2f})"
                     for a in anomalies[:4]
                 ),
                 "is_significant": True,
             })
 
         if unresolved_hitl_count > 0:
+            short_cats: List[str] = []
+            seen_cat: set = set()
+            for t in (unresolved_hitl_titles or []):
+                head = t.split(":")[0].split(" in [")[0].strip()
+                if head and head not in seen_cat:
+                    seen_cat.add(head)
+                    short_cats.append(head)
+            checks_desc = f" ({', '.join(short_cats[:4])})" if short_cats else ""
             recommendations.insert(0, {
                 "priority": "P0",
-                "title": f"Resolve {unresolved_hitl_count} open data-quality / governance check(s)",
-                "rationale": "Unrepaired missing metrics or formula discrepancies directly distort aggregate totals and rates.",
-                "expected_impact": "Ensures financial and operational reconciliation before executive sign-off.",
+                "title": f"Resolve {unresolved_hitl_count} open data-quality check(s){checks_desc}",
+                "rationale": "Unrepaired schema/formula/duplicate discrepancies directly distort aggregate totals and rates until approved.",
+                "expected_impact": "Ensures financial and operational reconciliation before executive distribution.",
                 "assumption": "Use supervised preview in Integrity & Data to validate row/total impact.",
             })
 
@@ -478,7 +593,7 @@ class AutonomousInvestigator:
             })
 
         trend_pacing = (
-            cls._compute_trend_pacing(df, tbl_prof, metric_col, target_kpi.display_name)
+            cls._compute_trend_pacing(df, tbl_prof, metric_col, target_kpi.display_name, format_type=target_kpi.format_type)
             if metric_col in df.columns
             else None
         )

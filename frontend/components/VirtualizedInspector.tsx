@@ -110,7 +110,7 @@ export function VirtualizedInspector({
   if (tableNames.length === 0) return null;
 
   return (
-    <section className="rounded-[22px] border border-[var(--gd-rim,rgba(23,23,23,0.1))] bg-[var(--gd-card,rgba(255,255,255,0.78))] p-5 backdrop-blur-md shadow-[inset_0_1px_1px_var(--gd-edge-light,rgba(255,255,255,0.88)),0_6px_20px_rgb(var(--gd-dark-shadow,60_48_36)/7%)]">
+    <section className="min-w-0 max-w-full overflow-hidden rounded-[22px] border border-[var(--gd-rim,rgba(23,23,23,0.1))] bg-[var(--gd-card,rgba(255,255,255,0.78))] p-5 backdrop-blur-md shadow-[inset_0_1px_1px_var(--gd-edge-light,rgba(255,255,255,0.88)),0_6px_20px_rgb(var(--gd-dark-shadow,60_48_36)/7%)]">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Table2 className="h-4 w-4 text-[var(--gd-coral,#4f46e5)]" />
@@ -153,7 +153,7 @@ export function VirtualizedInspector({
       {/* Virtualized scroll table */}
       <div
         ref={parentRef}
-        className="h-72 overflow-auto rounded-2xl border border-[var(--gd-line,rgba(23,23,23,0.12))] bg-[var(--gd-inner,rgba(248,247,243,0.65))]"
+        className="h-72 w-full max-w-full overflow-auto rounded-2xl border border-[var(--gd-line,rgba(23,23,23,0.12))] bg-[var(--gd-inner,rgba(248,247,243,0.65))]"
       >
         <table className="w-full border-collapse text-left text-xs text-[var(--gd-ink,#171717)]">
           <thead className="sticky top-0 z-10 bg-[var(--gd-surface,#ffffff)] text-[10.5px] uppercase tracking-wider text-[var(--gd-muted,#67625c)]">

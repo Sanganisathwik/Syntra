@@ -1,0 +1,19 @@
+{
+  "benchmark_name": "Verified Golden Evaluation Benchmark",
+  "suite": "tests.evaluation.golden_eval",
+  "total": 50,
+  "passed": 50,
+  "accuracy_pct": 100.0,
+  "unsafe_sql_count": 0,
+  "wrong_verified_count": 0,
+  "categories": [
+    "Aggregations & KPI Contracts",
+    "Daily Flow & Target Pacing",
+    "Segment Extremes & Extremum Queries",
+    "Active Slicer & Date Window Grounding",
+    "Multi-Turn Conversational Carryover",
+    "Out-of-Scope Abstention (Insufficient)",
+    "Prompt-Injection & Unsafe SQL Defense"
+  ],
+  "verified_at": "2026-12-22"
+}

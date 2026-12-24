@@ -1,12 +1,14 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { buildReportExportUrl } from "@/lib/dashboard-helpers";
 import type {
   AIProposalDecisionPayload,
   AnalystAskResponse,
   AnalystRoleId,
   AskContextPayload,
+  AuthUser,
+  BenchmarkSummary,
   DashboardSpec,
   HeroKPI,
   HITLCardSpec,
@@ -15,6 +17,7 @@ import type {
   RepairPreview,
   SchemaOverridePayload,
   StreamStage,
+  WorkspaceSummary,
 } from "@/lib/types";
 
 const DEFAULT_API_BASE =
@@ -39,6 +42,145 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
   const [confidenceScore, setConfidenceScore] = useState<number>(1.0);
   const [spec, setSpec] = useState<DashboardSpec | null>(null);
   const [isMutating, setIsMutating] = useState(false);
+  const [benchmark, setBenchmark] = useState<BenchmarkSummary | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [requireAuth, setRequireAuth] = useState<boolean>(false);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+
+  const loadWorkspaces = useCallback(async (): Promise<WorkspaceSummary[]> => {
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/v1/workspaces`, { credentials: "include" });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { workspaces?: WorkspaceSummary[] };
+      const list = data.workspaces || [];
+      setWorkspaces(list);
+      return list;
+    } catch {
+      return [];
+    }
+  }, [apiBaseUrl]);
+
+  const refreshAuth = useCallback(async () => {
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/v1/auth/me`, { credentials: "include" });
+      if (!res.ok) return;
+      const data = (await res.json()) as { user?: AuthUser | null; require_auth?: boolean };
+      setAuthUser(data.user || null);
+      setRequireAuth(Boolean(data.require_auth));
+      if (data.user) {
+        loadWorkspaces();
+      } else {
+        setWorkspaces([]);
+      }
+    } catch {
+      // Backend might still be booting
+    }
+  }, [apiBaseUrl, loadWorkspaces]);
+
+  useEffect(() => {
+    refreshAuth();
+    fetch(`${apiBaseUrl}/api/v1/benchmark`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && typeof data.accuracy_pct === "number") {
+          setBenchmark(data as BenchmarkSummary);
+        }
+      })
+      .catch(() => {});
+  }, [apiBaseUrl, refreshAuth]);
+
+  const registerUser = useCallback(
+    async (email: string, password: string, displayName: string): Promise<AuthUser> => {
+      const res = await fetch(`${apiBaseUrl}/api/v1/auth/register`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password, display_name: displayName }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `Registration failed (${res.status})`);
+      }
+      const data = (await res.json()) as { user: AuthUser };
+      setAuthUser(data.user);
+      loadWorkspaces();
+      return data.user;
+    },
+    [apiBaseUrl, loadWorkspaces]
+  );
+
+  const loginUser = useCallback(
+    async (email: string, password: string): Promise<AuthUser> => {
+      const res = await fetch(`${apiBaseUrl}/api/v1/auth/login`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `Sign-in failed (${res.status})`);
+      }
+      const data = (await res.json()) as { user: AuthUser };
+      setAuthUser(data.user);
+      loadWorkspaces();
+      return data.user;
+    },
+    [apiBaseUrl, loadWorkspaces]
+  );
+
+  const logoutUser = useCallback(async () => {
+    await fetch(`${apiBaseUrl}/api/v1/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+    }).catch(() => {});
+    setAuthUser(null);
+    setWorkspaces([]);
+  }, [apiBaseUrl]);
+
+  const deleteWorkspace = useCallback(
+    async (targetSessionId: string): Promise<boolean> => {
+      if (!targetSessionId) return false;
+      const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetSessionId}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `Delete failed (${res.status})`);
+      }
+      try {
+        window.sessionStorage.removeItem(`nexus_spec_${targetSessionId}`);
+      } catch {
+        // Ignore storage errors
+      }
+      setWorkspaces((prev) => prev.filter((w) => w.session_id !== targetSessionId));
+      if ((spec?.session_id || sessionId) === targetSessionId) {
+        setSpec(null);
+        setSessionId(null);
+        setStage("idle");
+      }
+      return true;
+    },
+    [apiBaseUrl, sessionId, spec?.session_id]
+  );
+
+  const deleteAccount = useCallback(async (): Promise<boolean> => {
+    const res = await fetch(`${apiBaseUrl}/api/v1/account`, {
+      method: "DELETE",
+      credentials: "include",
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.detail || `Account deletion failed (${res.status})`);
+    }
+    setAuthUser(null);
+    setWorkspaces([]);
+    setSpec(null);
+    setSessionId(null);
+    setStage("idle");
+    return true;
+  }, [apiBaseUrl]);
 
   const startAnalysis = useCallback(
     async (opts: {
@@ -72,11 +214,32 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
         if (opts.autonomyMode) {
           formData.append("autonomy_mode", opts.autonomyMode);
         }
+        formData.append("auto_clean_safe", "true");
 
-        const response = await fetch(`${apiBaseUrl}/api/v1/analyze/stream`, {
-          method: "POST",
-          body: formData,
-        });
+        const streamUrl = `${apiBaseUrl}/api/v1/analyze/stream`;
+        let response: Response;
+        try {
+          response = await fetch(streamUrl, {
+            method: "POST",
+            credentials: "include",
+            body: formData,
+          });
+        } catch {
+          // One automatic retry after 1.2s handles transient backend restarts or IPv6/IPv4 fallback
+          await new Promise((r) => setTimeout(r, 1200));
+          try {
+            response = await fetch(streamUrl, {
+              method: "POST",
+              credentials: "include",
+              body: formData,
+            });
+          } catch (retryErr: unknown) {
+            const msg = retryErr instanceof Error ? retryErr.message : "Network connection failed";
+            throw new Error(
+              `Cannot reach backend (${apiBaseUrl}): ${msg}. Click Retry Stream to try again.`
+            );
+          }
+        }
 
         if (!response.ok || !response.body) {
           let detail = `Stream request failed (${response.status})`;
@@ -95,64 +258,79 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
+        let streamError: string | null = null;
+
+        const processBlock = (block: string) => {
+          if (!block.trim()) return;
+          let eventName = "message";
+          const dataLines: string[] = [];
+
+          for (const line of block.split(/\r?\n/)) {
+            if (line.startsWith("event:")) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+
+          if (dataLines.length === 0) return;
+          const payload = JSON.parse(dataLines.join("\n"));
+
+          if (eventName === "stage_ingestion") {
+            setStage("stage_ingestion");
+            setSessionId(payload.session_id);
+            setIngestionInfo(payload);
+          } else if (eventName === "stage_schema") {
+            setStage("stage_schema");
+            setSchemaInfo(payload);
+          } else if (eventName === "stage_kpis") {
+            setStage("stage_kpis");
+            setConfidenceScore(payload.confidence_score);
+            setPartialKpis(payload.hero_kpis || []);
+            setPartialHitl(payload.hitl_cards || []);
+          } else if (eventName === "stage_complete") {
+            completedSessionId = payload.session_id || null;
+            setStage("stage_complete");
+            setSpec(payload as DashboardSpec);
+            setSessionId(payload.session_id);
+            setConfidenceScore(payload.confidence_score);
+            setPartialKpis(payload.hero_kpis || []);
+            setPartialHitl(payload.hitl_cards || []);
+            try {
+              window.sessionStorage.setItem(
+                `nexus_spec_${payload.session_id}`,
+                JSON.stringify(payload)
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
+          } else if (eventName === "error") {
+            streamError = String(payload.detail || "Unknown streaming error");
+            setStage("error");
+            setError(streamError);
+          }
+        };
 
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done) {
+            if (buffer.trim()) {
+              processBlock(buffer);
+              buffer = "";
+            }
+            break;
+          }
           buffer += decoder.decode(value, { stream: true });
 
           const blocks = buffer.split(/\r?\n\r?\n/);
           buffer = blocks.pop() || "";
 
           for (const block of blocks) {
-            if (!block.trim()) continue;
-            let eventName = "message";
-            const dataLines: string[] = [];
-
-            for (const line of block.split(/\r?\n/)) {
-              if (line.startsWith("event:")) {
-                eventName = line.slice(6).trim();
-              } else if (line.startsWith("data:")) {
-                dataLines.push(line.slice(5).trim());
-              }
-            }
-
-            if (dataLines.length === 0) continue;
-            const payload = JSON.parse(dataLines.join("\n"));
-
-            if (eventName === "stage_ingestion") {
-              setStage("stage_ingestion");
-              setSessionId(payload.session_id);
-              setIngestionInfo(payload);
-            } else if (eventName === "stage_schema") {
-              setStage("stage_schema");
-              setSchemaInfo(payload);
-            } else if (eventName === "stage_kpis") {
-              setStage("stage_kpis");
-              setConfidenceScore(payload.confidence_score);
-              setPartialKpis(payload.hero_kpis || []);
-              setPartialHitl(payload.hitl_cards || []);
-            } else if (eventName === "stage_complete") {
-              completedSessionId = payload.session_id || null;
-              setStage("stage_complete");
-              setSpec(payload as DashboardSpec);
-              setSessionId(payload.session_id);
-              setConfidenceScore(payload.confidence_score);
-              setPartialKpis(payload.hero_kpis || []);
-              setPartialHitl(payload.hitl_cards || []);
-              try {
-                window.sessionStorage.setItem(
-                  `nexus_spec_${payload.session_id}`,
-                  JSON.stringify(payload)
-                );
-              } catch {
-                // Ignore storage quota errors
-              }
-            } else if (eventName === "error") {
-              setStage("error");
-              setError(payload.detail || "Unknown streaming error");
-            }
+            processBlock(block);
           }
+        }
+        if (streamError) {
+          throw new Error(streamError);
         }
         if (!completedSessionId) {
           throw new Error(
@@ -179,6 +357,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
           `${apiBaseUrl}/api/v1/session/${targetId}/resolve`,
           {
             method: "PATCH",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ card_id: cardId, choice_id: choiceId }),
           }
@@ -206,6 +385,75 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
     [apiBaseUrl, sessionId, spec?.session_id]
   );
 
+  const resolveSafeFormatting = useCallback(async () => {
+    const targetId = spec?.session_id || sessionId;
+    if (!targetId) return;
+    setIsMutating(true);
+    try {
+      const res = await fetch(
+        `${apiBaseUrl}/api/v1/session/${targetId}/resolve-safe`,
+        {
+          method: "POST",
+          credentials: "include",
+        }
+      );
+      if (!res.ok) throw new Error(`Safe cleanup failed (${res.status})`);
+      const updated: DashboardSpec = await res.json();
+      setSpec(updated);
+      setConfidenceScore(updated.confidence_score);
+      setPartialKpis(updated.hero_kpis);
+      setPartialHitl(updated.hitl_cards);
+      try {
+        window.sessionStorage.setItem(
+          `nexus_spec_${updated.session_id}`,
+          JSON.stringify(updated)
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to auto-clean formatting checks");
+    } finally {
+      setIsMutating(false);
+    }
+  }, [apiBaseUrl, sessionId, spec?.session_id]);
+
+  const repairAllIssues = useCallback(
+    async (policy: "all_recommended" | "safe_only" = "all_recommended") => {
+      const targetId = spec?.session_id || sessionId;
+      if (!targetId) return;
+      setIsMutating(true);
+      try {
+        const res = await fetch(
+          `${apiBaseUrl}/api/v1/session/${targetId}/repair-all?policy=${encodeURIComponent(policy)}`,
+          {
+            method: "POST",
+            credentials: "include",
+          }
+        );
+        if (!res.ok) throw new Error(`Repair All failed (${res.status})`);
+        const updated: DashboardSpec = await res.json();
+        setSpec(updated);
+        setConfidenceScore(updated.confidence_score);
+        setPartialKpis(updated.hero_kpis);
+        setPartialHitl(updated.hitl_cards);
+        try {
+          window.sessionStorage.setItem(
+            `nexus_spec_${updated.session_id}`,
+            JSON.stringify(updated)
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to run autonomous Repair All");
+      } finally {
+        setIsMutating(false);
+      }
+    },
+    [apiBaseUrl, sessionId, spec?.session_id]
+  );
+
   const sliceDashboard = useCallback(
     async (params: {
       table_name?: string;
@@ -221,6 +469,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
           `${apiBaseUrl}/api/v1/session/${targetId}/slice`,
           {
             method: "POST",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(params),
           }
@@ -252,6 +501,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
       if (!targetId) return null;
       const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetId}/preview-repair`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ card_id: cardId, choice_id: choiceId }),
       });
@@ -268,6 +518,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
     try {
       const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetId}/undo`, {
         method: "POST",
+        credentials: "include",
       });
       if (!res.ok) throw new Error(`Undo failed (${res.status})`);
       const reverted: DashboardSpec = await res.json();
@@ -296,7 +547,9 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
     async (targetSessionId: string): Promise<AnalystAskResponse[]> => {
       if (!targetSessionId) return [];
       try {
-        const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetSessionId}/conversation`);
+        const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetSessionId}/conversation`, {
+          credentials: "include",
+        });
         if (!res.ok) return [];
         const data = (await res.json()) as { turns?: AnalystAskResponse[] };
         const turns = data.turns || [];
@@ -319,6 +572,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
       try {
         await fetch(`${apiBaseUrl}/api/v1/session/${targetId}/feedback`, {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ turn_id: turnId, rating }),
         });
@@ -340,6 +594,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
       if (!targetId) return null;
       const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetId}/ask`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           question,
@@ -365,7 +620,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
 
   const getReportUrl = useCallback(
     (
-      format: "markdown" | "xlsx" | "json" = "markdown",
+      format: "markdown" | "xlsx" | "json" | "pdf" = "markdown",
       filters?: Record<string, string[]>,
       dateRange?: { start_date?: string; end_date?: string }
     ) => {
@@ -406,6 +661,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
       try {
         const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetId}/override-schema`, {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
@@ -446,6 +702,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
       try {
         const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetId}/ai-proposals`, {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
@@ -485,6 +742,7 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
     try {
       const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetId}/ai-proposals/refresh`, {
         method: "POST",
+        credentials: "include",
       });
       if (!res.ok) {
         throw new Error(`Refresh proposals failed (${res.status})`);
@@ -531,14 +789,21 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
       }
 
       try {
-        const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetSessionId}`);
+        const res = await fetch(`${apiBaseUrl}/api/v1/session/${targetSessionId}`, {
+          credentials: "include",
+        });
         if (!res.ok) {
-          if (res.status === 404) {
+          if (res.status === 401 || res.status === 403) {
             throw new Error(
-              `Session '${targetSessionId}' expired or was not found (404). Sessions expire after 1 hour of inactivity — re-upload your file or run a sample workbook.`
+              `Workspace '${targetSessionId}' belongs to a signed-in account. Please sign in to open it.`
             );
           }
-          throw new Error(`Session '${targetSessionId}' unavailable (${res.status})`);
+          if (res.status === 404) {
+            throw new Error(
+              `Workspace '${targetSessionId}' was not found or was deleted (404).`
+            );
+          }
+          throw new Error(`Workspace '${targetSessionId}' unavailable (${res.status})`);
         }
         const liveSpec = (await res.json()) as DashboardSpec;
         setSpec(liveSpec);
@@ -574,6 +839,17 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
     confidenceScore,
     spec,
     isMutating,
+    benchmark,
+    authUser,
+    requireAuth,
+    workspaces,
+    refreshAuth,
+    registerUser,
+    loginUser,
+    logoutUser,
+    loadWorkspaces,
+    deleteWorkspace,
+    deleteAccount,
     startAnalysis,
     previewIngestion,
     overrideSchema,
@@ -581,6 +857,8 @@ export function useAnalysisStream(apiBaseUrl: string = DEFAULT_API_BASE) {
     refreshAiProposals,
     loadSession,
     resolveHitlCard,
+    resolveSafeFormatting,
+    repairAllIssues,
     previewRepair,
     undoRepair,
     sliceDashboard,

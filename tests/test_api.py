@@ -179,7 +179,7 @@ class TestFastAPIService(unittest.TestCase):
 
         md_resp = self.client.get(f"/api/v1/session/{session_id}/report?format=markdown")
         self.assertEqual(md_resp.status_code, 200)
-        self.assertIn("SYNTRA Executive Analytical Report", md_resp.text)
+        self.assertIn("Executive Analytical Report", md_resp.text)
 
         xlsx_resp = self.client.get(f"/api/v1/session/{session_id}/report?format=xlsx")
         self.assertEqual(xlsx_resp.status_code, 200)
@@ -446,6 +446,313 @@ class TestFastAPIService(unittest.TestCase):
                 resolved_spec = apply_alias.json()
                 self.assertIn("Asia Pacific", resolved_spec.get("dimension_values", {}).get("Region", []))
                 self.assertNotIn("APAC", resolved_spec.get("dimension_values", {}).get("Region", []))
+
+    def test_p0_p1_p2_verified_accounts_receipts_persistence_share_pdf_schedule_dbt(self):
+        """
+        Verifies P0 (benchmark score, universal receipts, durable off-/tmp survival,
+        accounts, cross-tenant isolation, hard deletion, locked CORS), P1 (PDF export,
+        revocable read-only share links hiding raw rows, Email/Slack scheduled briefs),
+        and P2 (dbt/semantic YAML export & gated DB connectors).
+        """
+        import os
+        from unittest.mock import patch
+        import yaml
+        from api.main import SESSIONS, STORE
+
+        # P0.1: Benchmark score endpoint
+        bench_resp = self.client.get("/api/v1/benchmark")
+        self.assertEqual(bench_resp.status_code, 200)
+        bench = bench_resp.json()
+        self.assertEqual(bench["total_cases"], 50)
+        self.assertEqual(bench["passed_cases"], 50)
+        self.assertEqual(bench["accuracy_pct"], 100.0)
+        self.assertEqual(bench["unsafe_sql_count"], 0)
+        self.assertEqual(bench["wrong_verified_count"], 0)
+
+        # Locked CORS check: allow localhost:3001 explicitly, reject evil origin
+        cors_ok = self.client.options(
+            "/api/v1/benchmark",
+            headers={"Origin": "http://localhost:3001", "Access-Control-Request-Method": "GET"},
+        )
+        self.assertEqual(cors_ok.headers.get("access-control-allow-origin"), "http://localhost:3001")
+        cors_bad = self.client.options(
+            "/api/v1/benchmark",
+            headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "GET"},
+        )
+        self.assertNotEqual(cors_bad.headers.get("access-control-allow-origin"), "*")
+        self.assertIsNone(cors_bad.headers.get("access-control-allow-origin"))
+
+        # P0.3: Register User A on isolated TestClient
+        from fastapi.testclient import TestClient
+        from api.main import app
+
+        client_a = TestClient(app)
+        client_b = TestClient(app)
+
+        import uuid as _uuid
+        uid = _uuid.uuid4().hex[:8]
+        reg_a = client_a.post(
+            "/api/v1/auth/register",
+            json={"email": f"owner_a_{uid}@verified.local", "password": "StrongPassword123", "display_name": "Owner A"},
+        )
+        self.assertEqual(reg_a.status_code, 200)
+        reg_b = client_b.post(
+            "/api/v1/auth/register",
+            json={"email": f"other_b_{uid}@verified.local", "password": "StrongPassword123", "display_name": "Other B"},
+        )
+        self.assertEqual(reg_b.status_code, 200)
+
+        # Run analysis as User A
+        stream_a = client_a.post("/api/v1/analyze/stream", data={"sample": "pasted_orders"})
+        self.assertEqual(stream_a.status_code, 200)
+        spec_a = None
+        for block in stream_a.text.split("\n\n"):
+            if "event: stage_complete" in block:
+                for line in block.splitlines():
+                    if line.startswith("data:"):
+                        spec_a = json.loads(line[5:].strip())
+        self.assertIsNotNone(spec_a)
+        sid_a = spec_a["session_id"]
+
+        # P0.2: Benchmark summary + Receipts on KPIs, Kitagawa, and Findings
+        self.assertEqual(spec_a.get("benchmark_summary", {}).get("passed_cases"), 50)
+        self.assertTrue(all(k.get("math_provenance", {}).get("receipt_id") for k in spec_a["hero_kpis"]))
+        if spec_a.get("kitagawa_drivers"):
+            self.assertTrue(spec_a["kitagawa_drivers"].get("receipt", {}).get("receipt_id"))
+        findings = spec_a.get("investigation", {}).get("findings", [])
+        self.assertTrue(all(f.get("receipt", {}).get("receipt_id") for f in findings))
+
+        # Ownership enforcement: anonymous gets 401, User B gets 403
+        anon_client = TestClient(app)
+        self.assertEqual(anon_client.get(f"/api/v1/session/{sid_a}").status_code, 401)
+        self.assertEqual(client_b.get(f"/api/v1/session/{sid_a}").status_code, 403)
+
+        # Durable off-/tmp survival: wipe hot LRU cache -> restore transparently from PersistentStore + Parquet
+        SESSIONS.clear()
+        restored_resp = client_a.get(f"/api/v1/session/{sid_a}")
+        self.assertEqual(restored_resp.status_code, 200)
+        self.assertEqual(restored_resp.json()["session_id"], sid_a)
+
+        # P1.1: PDF Export
+        pdf_resp = client_a.get(f"/api/v1/session/{sid_a}/report?format=pdf")
+        self.assertEqual(pdf_resp.status_code, 200)
+        self.assertEqual(pdf_resp.headers.get("content-type"), "application/pdf")
+        self.assertTrue(pdf_resp.content.startswith(b"%PDF-"))
+
+        # P1.2: Revocable Read-Only Share Link hiding raw rows by default
+        share_create = client_a.post(f"/api/v1/session/{sid_a}/share", json={"allow_raw_rows": False})
+        self.assertEqual(share_create.status_code, 200)
+        share_token = share_create.json()["token"]
+
+        share_view = anon_client.get(f"/api/v1/share/{share_token}")
+        self.assertEqual(share_view.status_code, 200)
+        share_data = share_view.json()
+        self.assertTrue(share_data.get("raw_rows_hidden"))
+        self.assertEqual(share_data.get("preview_rows"), {})
+
+        revoke_resp = client_a.delete(f"/api/v1/share/{share_token}")
+        self.assertEqual(revoke_resp.status_code, 200)
+        self.assertEqual(anon_client.get(f"/api/v1/share/{share_token}").status_code, 410)
+
+        # P1.3: Scheduled Brief (Email + Slack mock run-now)
+        sched_resp = client_a.post(
+            f"/api/v1/session/{sid_a}/schedules",
+            json={"cadence": "weekly", "delivery_channel": "email", "recipient_email": "boss@verified.local"},
+        )
+        self.assertEqual(sched_resp.status_code, 200)
+        sched_id = sched_resp.json()["id"]
+        with patch.dict(os.environ, {"RESEND_API_KEY": "", "SMTP_HOST": ""}):
+            run_resp = client_a.post(f"/api/v1/session/{sid_a}/schedules/{sched_id}/run-now")
+            self.assertEqual(run_resp.status_code, 200)
+            self.assertIn("What Changed", run_resp.json()["preview_text"])
+
+        # P2.1: dbt schema.yml & Semantic Model YAML Export
+        dbt_resp = client_a.get(f"/api/v1/session/{sid_a}/contracts/export?format=dbt")
+        self.assertEqual(dbt_resp.status_code, 200)
+        dbt_parsed = yaml.safe_load(dbt_resp.text)
+        self.assertEqual(dbt_parsed["version"], 2)
+        self.assertGreaterEqual(len(dbt_parsed["models"]), 1)
+
+        sem_resp = client_a.get(f"/api/v1/session/{sid_a}/contracts/export?format=semantic")
+        self.assertEqual(sem_resp.status_code, 200)
+        sem_parsed = yaml.safe_load(sem_resp.text)
+        self.assertGreaterEqual(len(sem_parsed["semantic_models"]), 1)
+
+        # P2.2: Gated DB connectors disabled by default
+        with patch.dict(os.environ, {"ENABLE_DB_CONNECTORS": "false"}):
+            conn_resp = client_a.post(
+                "/api/v1/connectors/preview",
+                json={"dsn": "sqlite:///:memory:", "sql": "SELECT 1 AS ok"},
+            )
+            self.assertEqual(conn_resp.status_code, 403)
+
+        # P0.3 Hard deletion: DELETE workspace then DELETE accounts cleanly
+        ws_dir = STORE.artifact_root / sid_a
+        self.assertTrue(ws_dir.exists())
+        del_ws = client_a.delete(f"/api/v1/session/{sid_a}")
+        self.assertEqual(del_ws.status_code, 200)
+        self.assertFalse(ws_dir.exists())
+        self.assertEqual(client_a.get(f"/api/v1/session/{sid_a}").status_code, 404)
+
+        self.assertEqual(client_a.delete("/api/v1/account").status_code, 200)
+        self.assertEqual(client_b.delete("/api/v1/account").status_code, 200)
+
+    def test_visual_pdf_publish_and_automated_email_delivery(self):
+        """Verifies Dashboard-to-Visual-PDF publishing, chart PNG validation/fallback, auto-email on export, and MIME attachments."""
+        import base64
+        import os
+        from unittest.mock import MagicMock, patch
+
+        # Create a session via pasted_orders
+        stream_resp = self.client.post("/api/v1/analyze/stream", data={"sample": "pasted_orders"})
+        self.assertEqual(stream_resp.status_code, 200)
+        sid = None
+        for block in stream_resp.text.split("\n\n"):
+            if "event: stage_complete" in block:
+                for line in block.splitlines():
+                    if line.startswith("data:"):
+                        sid = json.loads(line[5:].strip())["session_id"]
+        self.assertIsNotNone(sid)
+
+        # Configure auto-email-on-export rule
+        put_rule = self.client.put(
+            f"/api/v1/session/{sid}/email-automation",
+            json={
+                "recipients": ["lead@verified.local", "cfo@verified.local"],
+                "attachment_format": "pdf+xlsx",
+                "trigger_on_export": True,
+                "enabled": True,
+            },
+        )
+        self.assertEqual(put_rule.status_code, 200)
+        self.assertTrue(put_rule.json()["rule"]["trigger_on_export"])
+
+        # Valid tiny 1x1 PNG (magic bytes check) + bogus payload (ignored gracefully)
+        tiny_png_b64 = base64.b64encode(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfeA\x89\x9d\xf5\x00\x00\x00\x00IEND\xaeB`\x82"
+        ).decode("ascii")
+
+        sent_messages = []
+        mock_smtp_instance = MagicMock()
+        mock_smtp_instance.send_message.side_effect = lambda msg: sent_messages.append(msg)
+        mock_smtp_ctx = MagicMock()
+        mock_smtp_ctx.__enter__.return_value = mock_smtp_instance
+
+        with patch.dict(
+            os.environ,
+            {
+                "RESEND_API_KEY": "",
+                "SMTP_HOST": "smtp.verified.local",
+                "SMTP_PORT": "587",
+                "SMTP_USER": "bot@verified.local",
+                "SMTP_PASS": "app-secret",
+                "SMTP_FROM": "reports@verified.local",
+            },
+        ):
+            with patch("smtplib.SMTP", return_value=mock_smtp_ctx):
+                pub_resp = self.client.post(
+                    f"/api/v1/session/{sid}/report/publish",
+                    json={
+                        "custom_title": "Q4 Commercial Review",
+                        "custom_note": "Focus on North America pricing recovery.",
+                        "chart_images": [
+                            {
+                                "chart_id": "client_1",
+                                "title": "Captured Revenue Trend",
+                                "subtitle": "2x Retina PNG",
+                                "data_url": f"data:image/png;base64,{tiny_png_b64}",
+                            },
+                            {
+                                "chart_id": "invalid_chart",
+                                "title": "Bad",
+                                "data_url": "not_a_png",
+                            },
+                        ],
+                    },
+                )
+        self.assertEqual(pub_resp.status_code, 200)
+        pub_data = pub_resp.json()
+        self.assertEqual(pub_data["charts_count"], 1)
+        self.assertIsNotNone(pub_data["email_delivery"])
+        self.assertEqual(pub_data["email_delivery"]["status"], "delivered_smtp")
+        self.assertEqual(pub_data["email_delivery"]["attachment_count"], 2)  # PDF + XLSX
+
+        # Confirm real MIME attachments on sent EmailMessage
+        self.assertEqual(len(sent_messages), 1)
+        att_names = [part.get_filename() for part in sent_messages[0].iter_attachments()]
+        self.assertTrue(any(n and n.endswith(".pdf") for n in att_names))
+        self.assertTrue(any(n and n.endswith(".xlsx") for n in att_names))
+
+        # Download saved published PDF artifact
+        dl_resp = self.client.get(pub_data["pdf_url"])
+        self.assertEqual(dl_resp.status_code, 200)
+        self.assertTrue(dl_resp.content.startswith(b"%PDF-"))
+
+        # Verify headless fallback charts (empty chart_images) + direct /report/email dry-run & delivery_logs
+        with patch.dict(os.environ, {"RESEND_API_KEY": "", "SMTP_HOST": ""}):
+            email_resp = self.client.post(
+                f"/api/v1/session/{sid}/report/email",
+                json={
+                    "recipients": ["ops@verified.local"],
+                    "attachment_format": "pdf",
+                    "custom_title": "Headless Export",
+                },
+            )
+        self.assertEqual(email_resp.status_code, 200)
+        self.assertEqual(email_resp.json()["status"], "dry_run_recorded")
+
+        logs_resp = self.client.get(f"/api/v1/session/{sid}/deliveries")
+        self.assertEqual(logs_resp.status_code, 200)
+        logs = logs_resp.json()["deliveries"]
+        self.assertEqual(len(logs), 3)  # 2 recipients on publish + 1 direct email
+
+        self.client.delete(f"/api/v1/session/{sid}")
+
+    def test_profile_timestamp_dict_keys_json_safe(self):
+        """Mixed pandas.Timestamp objects in an object dimension must serialize cleanly without TypeError."""
+        import json
+        import pandas as pd
+        from core.type_fingerprinter import TypeFingerprinter
+        from api.main import _json_safe
+
+        df = pd.DataFrame({
+            "mixed_col": [pd.Timestamp("2025-01-01"), pd.Timestamp("2025-02-01"), "pending", pd.Timestamp("2025-01-01")],
+            "revenue": [100.0, 200.0, 50.0, 150.0],
+        })
+        profs = TypeFingerprinter.profile_dataframe(df, table_name="t")
+        serialized = json.dumps(_json_safe([p.to_dict() for p in profs.values()]))
+        self.assertIn("2025-01-01", serialized)
+
+    def test_repair_all_endpoint(self):
+        """POST /api/v1/session/{id}/repair-all executes full dependency-ordered self-healing."""
+        csv_data = (
+            "Order_ID,Order_Date,Category,Return_Flag,Quantity,Revenue\n"
+            "O1,2025-01-01,Parts,No,-5,100\n"
+            "O1,2025-01-01,Parts,no,5,100\n"
+            "O2,2025-01-02,parts,n,8,200\n"
+            "O3,2025-01-03,Parts,True,10,300\n"
+        ).encode("utf-8")
+        resp = self.client.post(
+            "/api/v1/analyze/stream",
+            files={"files": ("dirty.csv", csv_data, "text/csv")},
+        )
+        self.assertEqual(resp.status_code, 200)
+        sid = None
+        for block in resp.text.replace("\r\n", "\n").split("\n\n"):
+            if "event: stage_complete" in block:
+                for line in block.splitlines():
+                    if line.startswith("data:"):
+                        sid = json.loads(line[5:].strip())["session_id"]
+        self.assertIsNotNone(sid)
+
+        repair_resp = self.client.post(f"/api/v1/session/{sid}/repair-all?policy=all_recommended")
+        self.assertEqual(repair_resp.status_code, 200)
+        spec = repair_resp.json()
+        unresolved = [c for c in spec["hitl_cards"] if not c.get("resolved")]
+        self.assertEqual(len(unresolved), 0)
+        self.assertTrue(spec["is_autonomous"])
+        self.assertGreaterEqual(spec["confidence_score"], 0.90)
+        self.client.delete(f"/api/v1/session/{sid}")
 
 
 if __name__ == "__main__":

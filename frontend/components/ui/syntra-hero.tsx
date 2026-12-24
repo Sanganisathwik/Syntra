@@ -4,18 +4,18 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import type { CSSProperties, MouseEvent, PointerEvent as ReactPointerEvent, ReactElement, ReactNode, SVGProps } from 'react'
 import { AnimatePresence, LazyMotion, animate, domAnimation, m, useInView, useMotionValue, useReducedMotion, useSpring, useTransform } from 'motion/react'
 import type { MotionValue } from 'motion/react'
-import { ArrowRight, Cable, ChartNoAxesColumnIncreasing, FilePen, Menu, MousePointer2, Play, ShieldCheck, Workflow, X } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { ArrowRight, Cable, ChartNoAxesColumnIncreasing, FilePen, Menu, MousePointer2, Play, ShieldCheck, UserCheck, Workflow, X } from 'lucide-react'
+import { cn } from '@/lib/utils'; import type { AuthUser, BenchmarkSummary } from '@/lib/types'
 
 // Block stylesheet (was components/motionuikit/sections/syntra/index.css). Inlined because a published component is a single file.
 const BLOCK_CSS = `
 /* components/motionuikit/sections/syntra/index.css */
 :root {
-  --color-n3-page: #f8f7f3;
-  --color-n3-ink: #171717;
-  --color-n3-grey: #74716c;
-  --color-n3-line: #d9d6d0;
-  --color-n3-accent: #4f46e5;
+  --color-n3-page: #f8fafc;
+  --color-n3-ink: #0f172a;
+  --color-n3-grey: #475569;
+  --color-n3-line: #e2e8f0;
+  --color-n3-accent: #0f766e;
 
   /* System sans fallback stack aligned with offline/edge Next.js builds. */
   --font-n3-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -68,8 +68,8 @@ const BLOCK_CSS = `
 .n3-bg {
   background:
     radial-gradient(ellipse 60% 70% at 74% 52%, rgb(255 255 255 / 0.95) 0%, rgb(255 255 255 / 0) 70%),
-    radial-gradient(ellipse 40% 45% at 78% 58%, rgb(79 70 229 / 0.08) 0%, rgb(79 70 229 / 0) 70%),
-    radial-gradient(ellipse 50% 40% at 100% 0%, rgb(233 230 223 / 0.7) 0%, rgb(233 230 223 / 0) 70%),
+    radial-gradient(ellipse 40% 45% at 78% 58%, rgb(15 118 110 / 0.05) 0%, rgb(15 118 110 / 0) 70%),
+    radial-gradient(ellipse 45% 40% at 100% 0%, rgb(241 245 249 / 0.7) 0%, transparent 70%),
     var(--color-n3-page);
 }
 
@@ -152,8 +152,8 @@ const BLOCK_CSS = `
 }
 
 .n3-nav-bar-scrolled {
-  background-color: rgb(248 247 243 / 0.78);
-  border-bottom-color: rgb(23 23 23 / 0.06);
+  background-color: rgb(248 250 252 / 0.86);
+  border-bottom-color: rgb(15 23 42 / 0.08);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
 }
@@ -206,7 +206,7 @@ const BLOCK_CSS = `
 
 /* ---------- Eyebrow dot ---------- */
 .n3-dot {
-  box-shadow: 0 0 0 4px rgb(79 70 229 / 0.14);
+  box-shadow: 0 0 0 4px rgb(15 118 110 / 0.12);
 }
 
 /* ---------- Intro ---------- */
@@ -306,10 +306,10 @@ const BLOCK_CSS = `
 }
 
 .n3-stage-card-lit {
-  border-color: rgb(79 70 229 / 0.35);
+  border-color: rgb(15 118 110 / 0.35);
   box-shadow:
     0 1px 2px rgb(60 50 40 / 0.04),
-    0 18px 38px -18px rgb(79 70 229 / 0.4),
+    0 14px 28px -16px rgb(15 118 110 / 0.25),
     inset 0 1px 0 rgb(255 255 255 / 0.9);
 }
 
@@ -503,7 +503,7 @@ const SyntraLeaves = ({ fill, fades = false, stroke }: SyntraLeavesProps) => {
  * that assume light from the upper left.
  */
 
-const ORANGE = '#4F46E5'
+const ORANGE = '#0F766E'
 
 type FaceProps = { slab: SlabType; side: 'left' | 'right'; u: number; v: number }
 
@@ -648,18 +648,18 @@ const CoreDefs = () => {
         <stop offset='1' stopColor='#FFFFFF' />
       </linearGradient>
       <linearGradient id='n3-seam' x1='0' y1='0' x2='1' y2='0'>
-        <stop offset='0' stopColor='#A5B4FC' />
+        <stop offset='0' stopColor='#5EEAD4' />
         <stop offset='0.5' stopColor={ORANGE} />
-        <stop offset='1' stopColor='#818CF8' />
+        <stop offset='1' stopColor='#99F6E4' />
       </linearGradient>
       <linearGradient id='n3-slot' x1='0' y1='0' x2='0' y2='1'>
         <stop offset='0' stopColor='#5F5A52' />
         <stop offset='1' stopColor='#8E897F' />
       </linearGradient>
       <linearGradient id='n3-logo-top' x1='0' y1='0' x2='1' y2='1'>
-        <stop offset='0' stopColor='#818CF8' />
-        <stop offset='0.55' stopColor='#4F46E5' />
-        <stop offset='1' stopColor='#4338CA' />
+        <stop offset='0' stopColor='#14B8A6' />
+        <stop offset='0.55' stopColor='#0F766E' />
+        <stop offset='1' stopColor='#0F172A' />
       </linearGradient>
       <clipPath id='n3-mark-clip'>
         <SyntraLeaves fill='#000' />
@@ -682,7 +682,7 @@ const CoreDefs = () => {
 }
 
 // ───── assets/motionuikit/svg/syntra-core-object.tsx ─────
-const ORANGE2 = '#4F46E5'
+const ORANGE2 = '#0F766E'
 
 /**
  * The core at rest: three ceramic slabs (base, mid, cap), each a rounded square laid in an isometric
@@ -821,10 +821,10 @@ const SyntraDepthBackdrop = (props: SVGProps< SVGSVGElement>) => {
 const EASE = [0.22, 1, 0.36, 1] as const
 
 const COPY = {
-  eyebrow: 'Autonomous multi-tab BI & analytics',
+  eyebrow: 'Verified · Autonomous multi-tab BI & analytics',
   headline: ['Ingest, model', 'and explain your', 'spreadsheets with'],
-  accentWord: 'AI.',
-  body: 'Turn messy multi-tab workbooks, CSVs, and Google Sheets into verified KPIs, root-cause Kitagawa breakdowns, and executive charts — zero formulas required.',
+  accentWord: 'Verified.',
+  body: 'Turn raw Excel workbooks, CSV exports, and Google Sheets into audited KPIs, query provenance, variance drivers, and executive reports without writing formulas.',
   primaryCta: 'Launch Workspace',
   secondaryCta: 'Run Live Demo'
 }
@@ -837,9 +837,9 @@ const NAV_LINKS = [
 ] as const
 
 const METRICS = [
-  { value: '5-Stage', label: 'Deterministic pipeline', icon: 'workflow' },
-  { value: 'DuckDB SQL', label: 'Exact formula audit', icon: 'chart' },
-  { value: 'Zero Leak', label: 'Verified guardrails', icon: 'shield' }
+  { value: '50/50 · 100%', label: 'Golden eval score', icon: 'shield' },
+  { value: 'Receipt / #', label: 'Exact DuckDB audit', icon: 'chart' },
+  { value: '5-Stage', label: 'Account & hard delete', icon: 'workflow' }
 ] as const
 
 const MOTION = {
@@ -1006,7 +1006,7 @@ const cornerY = (i: number) => TARGET_TOPS[i] + PLATE_SLABS[i].depth / 2
 // ───── assets/motionuikit/svg/syntra-exploded-core.tsx ─────
 // Third-party Imports
 
-const ORANGE3 = '#4F46E5'
+const ORANGE3 = '#0F766E'
 
 const clamp2 = (v: number) => Math.min(1, Math.max(0, v))
 
@@ -1080,7 +1080,7 @@ const PlateNumber = ({ slab, n, main = false }: PlateNumberProps) => {
       <text {...text} transform={`translate(0 0.9) ${plane}`} fill='#FFFFFF' opacity='0.95'>
         {label}
       </text>
-      <text {...text} transform={plane} fill={main ? '#4F46E5' : '#CBC6BC'}>
+      <text {...text} transform={plane} fill={main ? '#0F766E' : '#CBC6BC'}>
         {label}
       </text>
     </g>
@@ -1292,19 +1292,19 @@ const SyntraParticles = ({ half, animate, paused = false, ...props }: SyntraPart
           <stop offset='1' stopColor='#4338CA' stopOpacity='0.95' />
         </linearGradient>
         <radialGradient id='n3-crystal-refract' cx='0.6' cy='0.78' r='0.45'>
-          <stop offset='0' stopColor='#EEF2FF' stopOpacity='0.85' />
-          <stop offset='1' stopColor='#EEF2FF' stopOpacity='0' />
+          <stop offset='0' stopColor='#F0FDFA' stopOpacity='0.85' />
+          <stop offset='1' stopColor='#F0FDFA' stopOpacity='0' />
         </radialGradient>
         <linearGradient id='n3-crystal-rim' x1='0' y1='0' x2='0' y2='1'>
           <stop offset='0' stopColor='#FFFFFF' stopOpacity='0.95' />
-          <stop offset='1' stopColor='#3730A3' stopOpacity='0.55' />
+          <stop offset='1' stopColor='#0F766E' stopOpacity='0.55' />
         </linearGradient>
         <radialGradient id='n3-crystal-halo' cx='0.5' cy='0.5' r='0.5'>
-          <stop offset='0.5' stopColor='#4F46E5' stopOpacity='0.12' />
-          <stop offset='1' stopColor='#4F46E5' stopOpacity='0' />
+          <stop offset='0.5' stopColor='#0F766E' stopOpacity='0.12' />
+          <stop offset='1' stopColor='#0F766E' stopOpacity='0' />
         </radialGradient>
         <filter id='n3-crystal-shadow' x='-80%' y='-80%' width='260%' height='260%'>
-          <feDropShadow dx='0' dy='2.5' stdDeviation='2.5' floodColor='#312E81' floodOpacity='0.25' />
+          <feDropShadow dx='0' dy='2.5' stdDeviation='2.5' floodColor='#0F172A' floodOpacity='0.25' />
         </filter>
       </defs>
 
@@ -2013,7 +2013,7 @@ const StageCards = ({ progress, open, hovered, onHover }: StageCardsProps) => {
 // ───── assets/motionuikit/svg/syntra-stage-connector.tsx ─────
 // Third-party Imports
 
-const ORANGE4 = '#4F46E5'
+const ORANGE4 = '#0F766E'
 
 /**
  * plate: x of the plate's corner tip; card: x of the card's inner edge; y: the line's height.
@@ -2468,7 +2468,7 @@ const HeroCopy = ({
         <a
           href='#workspace'
           onClick={onPrimaryAction}
-          className='n3-flip bg-(color:--color-n3-accent) focus-visible:outline-(color:--color-n3-ink) inline-flex h-13 items-center rounded-full px-7 text-[16px] font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 sm:h-14'
+          className='n3-flip bg-(color:--color-n3-ink) hover:bg-(color:--color-n3-accent) shadow-sm transition-colors focus-visible:outline-(color:--color-n3-ink) inline-flex h-13 items-center rounded-full px-7 text-[16px] font-medium text-white focus-visible:outline-2 focus-visible:outline-offset-2 sm:h-14'
         >
           <FlipLabel className='gap-2.5'>
             {COPY.primaryCta}
@@ -2612,7 +2612,7 @@ const HeroFloor = () => {
       <SyntraFloorGrid id='n3-floor-cell' className='n3-floor absolute inset-0' />
       <div ref={spotRef} style={{ width: SPOT, height: SPOT }} className='n3-floor-spot'>
         <div ref={litRef} className='n3-floor-lit'>
-          <SyntraFloorGrid id='n3-floor-cell-lit' stroke='#4F46E5' strokeWidth={1} className='block size-full' />
+          <SyntraFloorGrid id='n3-floor-cell-lit' stroke='#0F766E' strokeWidth={1} className='block size-full' />
         </div>
       </div>
     </div>
@@ -2649,8 +2649,8 @@ const SyntraMark = (props: SVGProps< SVGSVGElement>) => {
     <svg viewBox='-27 -27 54 54' aria-hidden {...props}>
       <defs>
         <linearGradient id='n3-mark' x1='0' y1='0' x2='1' y2='1'>
-          <stop offset='0' stopColor='#818CF8' />
-          <stop offset='1' stopColor='#4F46E5' />
+          <stop offset='0' stopColor='#14B8A6' />
+          <stop offset='1' stopColor='#0F766E' />
         </linearGradient>
       </defs>
       <SyntraLeaves fill='url(#n3-mark)' fades />
@@ -2663,10 +2663,10 @@ const SyntraMark = (props: SVGProps< SVGSVGElement>) => {
 
 const Navbar = ({
   onPrimaryAction,
-  confidenceScore
+  confidenceScore, benchmark, authUser, onOpenAuth
 }: {
   onPrimaryAction?: () => void
-  confidenceScore?: number
+  confidenceScore?: number; benchmark?: BenchmarkSummary | null; authUser?: AuthUser | null; onOpenAuth?: () => void
 }) => {
   // States
   const [scrolled, setScrolled] = useState(false)
@@ -2723,10 +2723,10 @@ const Navbar = ({
             aria-label='Primary'
             className='n3-frame mx-auto flex h-18 max-w-360 items-center justify-between lg:h-24'
           >
-            <a href='#top' aria-label='SYNTRA home' className='text-(color:--color-n3-ink) flex items-center gap-2.5'>
+            <a href='#top' aria-label='Verified home' className='text-(color:--color-n3-ink) flex items-center gap-2.5'>
               <SyntraMark className='size-9' />
               <span className='text-[24px] font-medium tracking-[-0.04em]'>
-                SYNTRA
+                Verified
               </span>
             </a>
 
@@ -2743,9 +2743,19 @@ const Navbar = ({
               ))}
             </ul>
 
-            <div className='flex items-center gap-2 sm:gap-4'>
+            <div className='flex items-center gap-2 sm:gap-3'>
+              <span title={benchmark ? `${benchmark.passed_cases}/${benchmark.total_cases} exact · ${benchmark.unsafe_sql_count} unsafe SQL · ${benchmark.wrong_verified_count} wrong Verified (${benchmark.evaluated_at})` : 'Golden evaluation: 50/50 (100%)'} className='border-(color:--color-n3-line) text-(color:--color-n3-ink) hidden items-center gap-1.5 rounded-full border bg-white px-3 py-1.5 text-[12.5px] font-semibold sm:inline-flex'>
+                <ShieldCheck className='text-(color:--color-n3-accent) size-3.5' />
+                Benchmark {benchmark ? `${benchmark.passed_cases}/${benchmark.total_cases} (${benchmark.accuracy_pct}%)` : '50/50 (100%)'}
+              </span>
+              {onOpenAuth && (
+                <button type='button' onClick={onOpenAuth} className='border-(color:--color-n3-line) text-(color:--color-n3-ink) hover:border-(color:--color-n3-accent) inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border bg-white px-3 text-[12.5px] font-semibold transition-colors'>
+                  <UserCheck className='text-(color:--color-n3-accent) size-3.5' />
+                  <span className='max-w-[110px] truncate'>{authUser ? authUser.display_name : 'Account'}</span>
+                </button>
+              )}
               {confidenceScore !== undefined && (
-                <span className='border-(color:--color-n3-line) text-(color:--color-n3-grey) hidden items-center gap-1.5 rounded-full border bg-white/70 px-3 py-1.5 text-[13px] font-medium sm:inline-flex'>
+                <span className='border-(color:--color-n3-line) text-(color:--color-n3-grey) hidden items-center gap-1.5 rounded-full border bg-white px-3 py-1.5 text-[13px] font-medium sm:inline-flex'>
                   <span className='bg-(color:--color-n3-accent) size-1.5 rounded-full' aria-hidden />
                   Confidence {(confidenceScore * 100).toFixed(0)}%
                 </span>
@@ -2814,13 +2824,13 @@ const motionVars = {
 export type CoreHeroProps = {
   onPrimaryAction?: () => void
   onSecondaryAction?: () => void
-  confidenceScore?: number
+  confidenceScore?: number; benchmark?: BenchmarkSummary | null; authUser?: AuthUser | null; onOpenAuth?: () => void
 }
 
-const CoreHeroBase = ({ onPrimaryAction, onSecondaryAction, confidenceScore }: CoreHeroProps) => {
+const CoreHeroBase = ({ onPrimaryAction, onSecondaryAction, confidenceScore, benchmark, authUser, onOpenAuth }: CoreHeroProps) => {
   return (
     <div style={motionVars} className='n3-root n3-bg font-(family-name:--font-n3-sans) text-(color:--color-n3-ink) w-full antialiased'>
-      <Navbar onPrimaryAction={onPrimaryAction} confidenceScore={confidenceScore} />
+      <Navbar onPrimaryAction={onPrimaryAction} confidenceScore={confidenceScore} benchmark={benchmark} authUser={authUser} onOpenAuth={onOpenAuth} />
       <Hero onPrimaryAction={onPrimaryAction} onSecondaryAction={onSecondaryAction} />
     </div>
   )

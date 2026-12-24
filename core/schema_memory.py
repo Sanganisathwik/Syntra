@@ -7,14 +7,14 @@ in SQLite so recurring spreadsheet uploads can reuse or pre-select verified fixe
 import hashlib
 import json
 import sqlite3
-import tempfile
 import time
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 import pandas as pd
 
+from core.storage import DEFAULT_DATA_DIR
 
-DEFAULT_MEMORY_DB = Path(tempfile.gettempdir()) / "nexus_analyst_schema_memory.db"
+DEFAULT_MEMORY_DB = DEFAULT_DATA_DIR / "schema_memory.db"
 
 
 class SchemaMemory:
@@ -22,6 +22,7 @@ class SchemaMemory:
 
     def __init__(self, db_path: Optional[Path | str] = None):
         self.db_path = str(db_path or DEFAULT_MEMORY_DB)
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -33,6 +34,7 @@ class SchemaMemory:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS learned_contracts (
+                    owner_scope TEXT NOT NULL DEFAULT 'global',
                     schema_signature TEXT NOT NULL,
                     table_name TEXT NOT NULL,
                     card_prefix TEXT NOT NULL,
@@ -46,6 +48,9 @@ class SchemaMemory:
                 )
                 """
             )
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(learned_contracts)").fetchall()}
+            if "owner_scope" not in cols:
+                conn.execute("ALTER TABLE learned_contracts ADD COLUMN owner_scope TEXT NOT NULL DEFAULT 'global'")
             conn.commit()
         finally:
             conn.close()
@@ -75,6 +80,7 @@ class SchemaMemory:
         repair_action: Optional[str],
         chosen_option: str,
         repair_params: Optional[Dict[str, Any]] = None,
+        owner_scope: str = "global",
     ) -> None:
         prefix = self._normalize_card_prefix(card_id, table_name)
         now = time.time()
@@ -84,10 +90,11 @@ class SchemaMemory:
             conn.execute(
                 """
                 INSERT INTO learned_contracts (
-                    schema_signature, table_name, card_prefix, category,
+                    owner_scope, schema_signature, table_name, card_prefix, category,
                     repair_action, chosen_option, repair_params_json, hit_count, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
                 ON CONFLICT(schema_signature, table_name, card_prefix) DO UPDATE SET
+                    owner_scope = excluded.owner_scope,
                     category = excluded.category,
                     repair_action = excluded.repair_action,
                     chosen_option = excluded.chosen_option,
@@ -96,6 +103,7 @@ class SchemaMemory:
                     updated_at = excluded.updated_at
                 """,
                 (
+                    owner_scope or "global",
                     schema_signature,
                     table_name or "",
                     prefix,
@@ -107,6 +115,17 @@ class SchemaMemory:
                 ),
             )
             conn.commit()
+        finally:
+            conn.close()
+
+    def delete_owner_contracts(self, owner_scope: str) -> int:
+        if not owner_scope:
+            return 0
+        conn = self._connect()
+        try:
+            cur = conn.execute("DELETE FROM learned_contracts WHERE owner_scope = ?", (owner_scope,))
+            conn.commit()
+            return cur.rowcount
         finally:
             conn.close()
 

@@ -50,6 +50,24 @@ class ColumnProfile:
         self.confidence = round(max(0.2, min(1.0, float(confidence) * (1.0 - min(0.5, null_ratio * 0.6)))), 2)
         self.confidence_reason = confidence_reason
 
+    @staticmethod
+    def _sanitize_stats(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return {
+                (k if isinstance(k, (str, int, float, bool)) or k is None else str(k)): ColumnProfile._sanitize_stats(v)
+                for k, v in obj.items()
+            }
+        if isinstance(obj, (list, tuple)):
+            return [ColumnProfile._sanitize_stats(v) for v in obj]
+        if hasattr(obj, "item") and callable(obj.item):
+            try:
+                return obj.item()
+            except Exception:
+                return str(obj)
+        if not isinstance(obj, (str, int, float, bool)) and obj is not None:
+            return str(obj)
+        return obj
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
@@ -57,7 +75,7 @@ class ColumnProfile:
             "dtype": self.dtype,
             "uniqueness_ratio": round(self.uniqueness_ratio, 4),
             "null_ratio": round(self.null_ratio, 4),
-            "summary_stats": self.summary_stats,
+            "summary_stats": self._sanitize_stats(self.summary_stats),
             "is_identifier": self.is_identifier,
             "allowed_aggregations": self.allowed_aggregations,
             "confidence": self.confidence,
@@ -68,7 +86,7 @@ class ColumnProfile:
 class TypeFingerprinter:
     # Heuristics for metric naming
     RATIO_PATTERNS = re.compile(
-        r"(rate|pct|percent|percentage|ratio|margin|ctr|conversion|%|cac|ltv|cpa|cpc|roas|share|fraction|yield|arpu|churn_rate|roi|unit[\s_-]?price|avg[\s_-]?price|selling[\s_-]?price|discount|rating)",
+        r"(rate|pct|percent|percentage|ratio|margin|ctr|conversion|%|cac|ltv|cpa|cpc|roas|share|fraction|yield|arpu|churn_rate|roi|unit[\s_-]?price|avg[\s_-]?price|selling[\s_-]?price|discount|rating|per[\s_-]?usd|fx[\s_-]?rate|exchange[\s_-]?rate|icp[\s_-]?score)",
         re.IGNORECASE,
     )
 
@@ -128,7 +146,11 @@ class TypeFingerprinter:
                     if re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}", sample_val):
                         is_full_date_str = True
                 if not is_full_date_str:
-                    top_vals = clean_s.value_counts().head(12).to_dict() if not clean_s.empty else {}
+                    top_vals = (
+                        {str(k): int(v) for k, v in clean_s.value_counts().head(12).items()}
+                        if not clean_s.empty
+                        else {}
+                    )
                     profiles[col] = ColumnProfile(
                         name=col,
                         role=ColumnRole.DIMENSION,
@@ -309,7 +331,11 @@ class TypeFingerprinter:
                     allowed_aggregations=[],
                 )
             else:
-                top_vals = clean_s.value_counts().head(5).to_dict() if not clean_s.empty else {}
+                top_vals = (
+                    {str(k): int(v) for k, v in clean_s.value_counts().head(5).items()}
+                    if not clean_s.empty
+                    else {}
+                )
                 profiles[col] = ColumnProfile(
                     name=col,
                     role=ColumnRole.DIMENSION,

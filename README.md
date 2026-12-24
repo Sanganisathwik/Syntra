@@ -1,6 +1,8 @@
-# SYNTRA: Enterprise Autonomous AI Data Analyst
+# Verified (SYNTRA): Autonomous AI Data Analyst
 
-An enterprise-grade autonomous data analyst engineered to ingest arbitrary numbers of dirty Google Sheets or multi-tab workbooks, automatically classify domains, extract North Star and efficiency KPIs, infer cross-tab relational keys, prevent Cartesian fan-out bugs, and generate executive dashboards—with a built-in **Human-in-the-Loop (HITL) Uncertainty Review Gate**.
+> **Published Golden Evaluation Benchmark (`v1.0`):** **`50 / 50 (100.0%)`** exact answer accuracy · **`0`** unsafe SQL executions · **`0`** false `Verified` answers (`python -m tests.evaluation.golden_eval`).
+
+**Verified** is an enterprise-grade autonomous data analyst engineered to ingest messy Google Sheets or multi-tab Excel/CSV workbooks, classify domains, enforce metric aggregation contracts, infer cross-tab relational keys without Cartesian fan-out bugs, attach a reproducible **Number Receipt** (formula, DuckDB SQL, row count, active filters, and confidence state) to every KPI/driver/finding, and export Markdown, PDF, Excel, revocable Read-Only Share Links, Slack/Email Scheduled Briefs, and `dbt schema.yml` / Semantic Model YAML contracts—backed by durable SQLite + Parquet persistence, user accounts, hard deletion, and strict CORS.
 
 ---
 

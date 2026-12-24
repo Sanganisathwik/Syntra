@@ -2,9 +2,10 @@
 
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { ArrowLeft, Database, Home, Loader2, RotateCcw, Sparkles } from "lucide-react";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowLeft, Database, Home, Loader2, RotateCcw, ShieldCheck, UserCheck } from "lucide-react";
 import { useAnalysisStream } from "@/hooks/useAnalysisStream";
+import { AccountModal } from "@/components/AccountModal";
 import {
   isSessionExpiredError,
   parseSliceQueryParams,
@@ -14,7 +15,9 @@ import { GlassyDashboard } from "@/components/ui/glassy-dashboard";
 
 function ResultsWorkspace() {
   const params = useParams<{ sessionId: string }>();
+  const router = useRouter();
   const sessionId = params?.sessionId ?? "";
+  const [accountOpen, setAccountOpen] = useState(false);
 
   const {
     stage,
@@ -25,8 +28,18 @@ function ResultsWorkspace() {
     confidenceScore,
     spec,
     isMutating,
+    benchmark,
+    authUser,
+    workspaces,
+    registerUser,
+    loginUser,
+    logoutUser,
+    deleteWorkspace,
+    deleteAccount,
     loadSession,
     resolveHitlCard,
+    resolveSafeFormatting,
+    repairAllIssues,
     previewRepair,
     undoRepair,
     sliceDashboard,
@@ -100,9 +113,9 @@ function ResultsWorkspace() {
               Home
             </Link>
             <div className="hidden items-center gap-2 text-sm font-semibold tracking-tight sm:flex">
-              <Sparkles className="h-4 w-4 text-[#4f46e5]" />
+              <ShieldCheck className="h-4 w-4 text-[#0f766e]" />
               <span>
-                SYNTRA
+                Verified
               </span>
               <span className="text-[#d9d6d0]">/</span>
               <span className="text-xs font-medium text-[#74716c]">Analytics Results</span>
@@ -133,6 +146,25 @@ function ResultsWorkspace() {
                 {activeFilterChips.map((c) => `${c.col}: ${c.val}`).join(" · ")} ×
               </button>
             )}
+            {(spec?.benchmark_summary || benchmark) && (
+              <span
+                title="Published Verified golden evaluation score"
+                className="inline-flex items-center gap-1 rounded-full border border-[#0f766e]/25 bg-[#0f766e]/10 px-2.5 py-1 text-[11px] font-semibold text-[#0f766e] tabular-nums"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                Eval {(spec?.benchmark_summary || benchmark)?.passed_cases}/
+                {(spec?.benchmark_summary || benchmark)?.total_cases} (
+                {(spec?.benchmark_summary || benchmark)?.accuracy_pct}%)
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setAccountOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#d9d6d0] bg-white px-3 py-1 text-[11px] font-semibold text-[#171717] hover:border-[#0f766e]"
+            >
+              <UserCheck className="h-3 w-3 text-[#0f766e]" />
+              <span className="max-w-[100px] truncate">{authUser ? authUser.display_name : "Account"}</span>
+            </button>
           </div>
         </div>
       </header>
@@ -142,7 +174,7 @@ function ResultsWorkspace() {
           <div className="rounded-3xl border border-[#d9d6d0] bg-white p-8 text-center shadow-[0_14px_34px_-18px_rgb(90_78_62/0.25)]">
             <h1 className="text-lg font-semibold text-[#171717]">
               {isSessionExpiredError(error)
-                ? "Session Cache Expired (1-Hour TTL)"
+                ? "Workspace Unavailable or Deleted"
                 : "Analysis Session Unavailable"}
             </h1>
             <p className="mt-2 text-sm text-[#74716c]">{error}</p>
@@ -178,11 +210,14 @@ function ResultsWorkspace() {
 
       {spec && (
         <GlassyDashboard
-          workspaceName="SYNTRA"
+          workspaceName="Verified"
           panelFrost={14}
           initialTheme="light"
           stage={stage}
           spec={spec}
+          benchmark={spec.benchmark_summary ?? benchmark}
+          authUser={authUser}
+          onOpenAccount={() => setAccountOpen(true)}
           partialKpis={displayedKpis}
           partialHitl={displayedHitl}
           schemaDomain={schemaInfo?.domain}
@@ -194,6 +229,8 @@ function ResultsWorkspace() {
           persistedTurns={conversationTurns}
           onSendFeedback={sendFeedback}
           onResolveHitl={resolveHitlCard}
+          onResolveSafeFormatting={resolveSafeFormatting}
+          onRepairAll={repairAllIssues}
           onPreviewRepair={previewRepair}
           onUndoRepair={undoRepair}
           onOverrideSchema={overrideSchema}
@@ -225,6 +262,32 @@ function ResultsWorkspace() {
           onAskAnalyst={askAnalyst}
         />
       )}
+
+      <AccountModal
+        open={accountOpen}
+        onClose={() => setAccountOpen(false)}
+        authUser={authUser}
+        workspaces={workspaces}
+        currentSessionId={sessionId}
+        onRegister={registerUser}
+        onLogin={loginUser}
+        onLogout={logoutUser}
+        onOpenWorkspace={(id) => router.push(`/results/${id}`)}
+        onDeleteWorkspace={async (id) => {
+          const ok = await deleteWorkspace(id);
+          if (ok && id === sessionId) {
+            router.push("/");
+          }
+          return ok;
+        }}
+        onDeleteAccount={async () => {
+          const ok = await deleteAccount();
+          if (ok) {
+            router.push("/");
+          }
+          return ok;
+        }}
+      />
     </div>
   );
 }

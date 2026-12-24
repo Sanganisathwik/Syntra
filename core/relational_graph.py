@@ -50,6 +50,28 @@ class JoinEdge:
 
 
 class RelationalGraph:
+    @staticmethod
+    def is_deprecated_or_doc_table(tbl_name: str, df: Optional[pd.DataFrame]) -> bool:
+        """
+        Identifies documentation sheets (README_Dump, notes) or purely deprecated side tables
+        so they are not joined onto active fact tables. Keeps hybrid FX tables that still carry
+        active reference columns (e.g. Units_Per_USD_Dec2026 alongside Status=DEPRECATED).
+        """
+        low_name = str(tbl_name or "").lower()
+        if any(k in low_name for k in ("readme", "data_dictionary", "notes_dump")):
+            return True
+        if df is None or df.empty:
+            return True
+        has_deprecated_status = False
+        for col in df.columns:
+            if str(col).strip().lower() in ("status", "record_status", "fx_status"):
+                vals = {str(v).strip().upper() for v in df[col].dropna().tolist() if str(v).strip()}
+                if vals and vals.issubset({"DEPRECATED", "ARCHIVED", "OBSOLETE", "INACTIVE"}):
+                    has_deprecated_status = True
+        if has_deprecated_status and len(df.columns) <= 4:
+            return True
+        return False
+
     @classmethod
     def discover_joins(
         cls,
@@ -57,7 +79,10 @@ class RelationalGraph:
         profiles: Dict[str, Dict[str, ColumnProfile]]
     ) -> List[JoinEdge]:
         edges = []
-        table_names = list(tables.keys())
+        table_names = [
+            t for t in tables.keys()
+            if not cls.is_deprecated_or_doc_table(t, tables.get(t))
+        ]
 
         for i in range(len(table_names)):
             for j in range(i + 1, len(table_names)):
@@ -122,19 +147,37 @@ class RelationalGraph:
                 if intersection == 0:
                     continue
 
+                u1 = len(set1) / len(s1) if len(s1) > 0 else 0.0
+                u2 = len(set2) / len(s2) if len(s2) > 0 else 0.0
+
+                # Two large fact tables sharing only low-cardinality dimensions (e.g. Market, Currency)
+                # are shared slice attributes, NOT relational join keys — avoid 100x+ bogus fan-out alerts.
+                both_low_card_fact_attrs = (
+                    len(s1) >= 25
+                    and len(s2) >= 25
+                    and u1 < 0.15
+                    and u2 < 0.15
+                    and max(len(set1), len(set2)) <= 15
+                )
+                if both_low_card_fact_attrs:
+                    continue
+
                 overlap_1 = intersection / len(set1)
                 overlap_2 = intersection / len(set2)
                 match_rate = max(overlap_1, overlap_2)
 
-                composite_score = match_rate + name_bonus
+                key_bonus = 0.0
+                if (p1 and p1.role in (ColumnRole.PRIMARY_KEY, ColumnRole.FOREIGN_KEY)) or (
+                    p2 and p2.role in (ColumnRole.PRIMARY_KEY, ColumnRole.FOREIGN_KEY)
+                ) or u1 >= 0.90 or u2 >= 0.90:
+                    key_bonus = 0.25
+
+                composite_score = match_rate + name_bonus + key_bonus
                 if composite_score > highest_score and match_rate >= 0.30:
                     highest_score = composite_score
 
                     # Assess Cardinality & Fan-out Risk
                     # Orient N:1 joins with the many/fact table on left and unique/dim table on right
-                    u1 = len(set1) / len(s1) if len(s1) > 0 else 0
-                    u2 = len(set2) / len(s2) if len(s2) > 0 else 0
-
                     from_t, from_c, to_t, to_c = t1, c1, t2, c2
                     if u1 > 0.95 and u2 > 0.95:
                         cardinality = "ONE_TO_ONE"

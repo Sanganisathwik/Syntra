@@ -1,11 +1,72 @@
 export interface MathProvenance {
+  receipt_id?: string;
+  metric_label?: string;
   formula: string;
   sql_preview: string;
   rows_used: number;
   date_window: string;
+  source_tables?: string[];
   source_columns: string[];
   applied_repairs: string[];
   active_filters: Record<string, string[]>;
+  confidence_state?: string;
+  generated_at?: string;
+}
+
+export interface BenchmarkSummary {
+  benchmark_name: string;
+  version: string;
+  total_cases: number;
+  passed_cases: number;
+  accuracy_pct: number;
+  unsafe_sql_count: number;
+  wrong_verified_count: number;
+  abstained_cases?: number;
+  evaluated_at: string;
+  gates_passed?: boolean;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  display_name: string;
+  created_at?: number;
+}
+
+export interface WorkspaceSummary {
+  session_id: string;
+  owner_user_id?: string | null;
+  title: string;
+  domain: string;
+  source_type?: string;
+  total_rows: number;
+  confidence_score: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ShareLinkRecord {
+  token: string;
+  session_id: string;
+  title: string;
+  hide_raw_rows: boolean;
+  created_at: number;
+  expires_at?: number | null;
+  revoked_at?: number | null;
+}
+
+export interface ScheduledBriefRecord {
+  schedule_id: string;
+  session_id: string;
+  channel: "slack" | "email";
+  destination: string;
+  cadence: "daily" | "weekly" | "monthly";
+  source_url?: string | null;
+  mute_anomalies?: boolean;
+  enabled?: boolean;
+  last_run_at?: number | null;
+  last_status?: string | null;
+  created_at?: number;
 }
 
 export interface HeroKPI {
@@ -107,6 +168,7 @@ export interface KitagawaSummary {
   p_value?: number | null;
   is_statistically_significant?: boolean | null;
   power_warning?: string | null;
+  receipt?: MathProvenance | null;
 }
 
 export interface HITLOption {
@@ -235,6 +297,7 @@ export interface InvestigationSummary {
     n_samples?: number | null;
     plain_summary?: string | null;
     next_action?: string | null;
+    receipt?: MathProvenance | null;
   }[];
   hypothesis_tests: {
     group_col: string;
@@ -384,8 +447,10 @@ export interface DashboardSpec {
   applied_date_range?: string | null;
   ingest_warnings?: string[];
   learned_contracts_applied?: string[];
+  auto_cleaned_checks?: string[];
   ai_proposals?: AIProposalsBundle;
   last_repair_diff?: LastRepairDiff | null;
+  benchmark_summary?: BenchmarkSummary | null;
 }
 
 export interface RepairKpiDiff {

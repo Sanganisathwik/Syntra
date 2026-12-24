@@ -91,16 +91,27 @@ class VisualGrammarEngine:
                     return float(df_tmp[col_name].iloc[-1])
             return float(series.iloc[-1])
 
-        weight_col = next(
-            (
-                c for c, prof in profiles.items()
-                if prof.role == ColumnRole.ADDITIVE_METRIC
-                and c != col_name
-                and c in df.columns
-                and any(k in c.lower() for k in ("revenue", "sales", "total", "gross", "amount", "spend", "units", "quantity", "clicks", "visitors"))
-            ),
-            None,
+        col_low = col_name.lower()
+        is_unit_price = "price" in col_low or "unit_cost" in col_low or "unit cost" in col_low
+        weight_tokens = (
+            ("units", "quantity", "qty", "sold", "volume", "revenue", "sales", "total", "gross", "amount")
+            if is_unit_price
+            else ("revenue", "sales", "total", "gross", "amount", "spend", "units", "quantity", "clicks", "visitors")
         )
+        weight_col = None
+        for tok in weight_tokens:
+            weight_col = next(
+                (
+                    c for c, prof in profiles.items()
+                    if prof.role == ColumnRole.ADDITIVE_METRIC
+                    and c != col_name
+                    and c in df.columns
+                    and tok in c.lower()
+                ),
+                None,
+            )
+            if weight_col:
+                break
         if weight_col:
             valid = df[[col_name, weight_col]].copy()
             valid[col_name] = pd.to_numeric(valid[col_name], errors="coerce")
@@ -173,11 +184,18 @@ class VisualGrammarEngine:
                 if not aligned.empty and aligned["denominator"].sum() > 0:
                     return float(aligned["numerator"].sum() / aligned["denominator"].sum())
 
-        num_val = float(pd.to_numeric(df1[c1], errors="coerce").fillna(0).sum())
-        if kpi.is_count_distinct_denom or not pd.api.types.is_numeric_dtype(df2[c2]):
-            denom_val = float(df2[c2].dropna().nunique())
+        if t1 == t2 and kpi.is_count_distinct_denom and not kpi.name.startswith("derived_aov"):
+            paired = df1[[c1, c2]].copy()
+            paired[c1] = pd.to_numeric(paired[c1], errors="coerce")
+            paired = paired.dropna(subset=[c1, c2])
+            num_val = float(paired[c1].sum())
+            denom_val = float(paired[c2].nunique())
         else:
-            denom_val = float(pd.to_numeric(df2[c2], errors="coerce").fillna(0).sum())
+            num_val = float(pd.to_numeric(df1[c1], errors="coerce").fillna(0).sum())
+            if kpi.is_count_distinct_denom or not pd.api.types.is_numeric_dtype(df2[c2]):
+                denom_val = float(df2[c2].dropna().nunique())
+            else:
+                denom_val = float(pd.to_numeric(df2[c2], errors="coerce").fillna(0).sum())
 
         if denom_val == 0 and "/" in (kpi.formula_expr or "/"):
             return 0.0
@@ -451,15 +469,20 @@ class VisualGrammarEngine:
         for col, prof in tbl_prof.items():
             if prof.role != ColumnRole.DIMENSION or col not in df.columns:
                 continue
+            c_low = col.lower().replace("_", " ")
+            if any(ft in c_low for ft in ("note", "comment", "description", "remark", "memo", "feedback")):
+                continue
             n_u = int(df[col].nunique(dropna=True))
             min_u = 1 if cls._is_geo_store_dim(col) else 2
             if not (min_u <= n_u <= max_unique):
                 continue
-            c_low = col.lower().replace("_", " ")
-            # Skip raw high-cardinality time-of-day or PII text strings (email, phone, full names)
+            # Skip raw high-cardinality time-of-day, PII, or multi-word free-text columns
             if "time" in c_low and n_u > 12:
                 continue
             if n_u > 25 and any(pii in c_low for pii in ("email", "phone", "mobile", "first name", "last name", "street", "address")):
+                continue
+            s_sample = df[col].dropna().astype(str).head(50)
+            if not s_sample.empty and float(s_sample.str.split().str.len().mean()) > 4.2:
                 continue
             score = 50
             for idx, kw in enumerate(priority_keywords):
@@ -528,11 +551,20 @@ class VisualGrammarEngine:
             and c in df.columns
             and any(kw in c.lower() for kw in ("cost", "cogs", "profit", "income", "expense", "revenue", "sales", "tax", "budget"))
         ]
+        primary_sum = float(pd.to_numeric(df[kpi.name], errors="coerce").fillna(0).sum()) if kpi.name in df.columns else 0.0
         for kw in preferred_kws:
             match = next((c for c in candidates if kw in c.lower().replace("_", " ")), None)
             if match:
+                sec_sum = float(pd.to_numeric(df[match], errors="coerce").fillna(0).sum())
+                # Avoid scale-collapsed side-by-side bars (e.g. $57K shipping vs $5.48M revenue = 1%)
+                if primary_sum > 0 and abs(sec_sum) < 0.05 * abs(primary_sum):
+                    continue
                 return match
-        return candidates[0] if candidates else None
+        for cand in candidates:
+            sec_sum = float(pd.to_numeric(df[cand], errors="coerce").fillna(0).sum())
+            if primary_sum <= 0 or abs(sec_sum) >= 0.05 * abs(primary_sum):
+                return cand
+        return None
 
     @classmethod
     def build_donut_spec(
@@ -571,6 +603,7 @@ class VisualGrammarEngine:
             agg_df = tmp.groupby(dim_col, dropna=True)[kpi.name].sum().reset_index().sort_values(by=kpi.name, ascending=False)
         if agg_df.empty:
             return None
+        excluded_nulls = int(df[dim_col].isna().sum())
         if len(agg_df) > 5:
             top_4 = agg_df.iloc[:4]
             others_val = agg_df.iloc[4:][kpi.name].sum()
@@ -578,12 +611,13 @@ class VisualGrammarEngine:
 
         total_val = float(agg_df[kpi.name].sum())
         total_fmt = f"${total_val:,.0f}" if kpi.format_type == "CURRENCY" else f"{total_val:,.0f}"
+        excl_note = f" · Excludes {excluded_nulls} blank row(s)" if excluded_nulls > 0 else ""
 
         return ChartSpec(
             chart_id=chart_id,
             chart_type="donut",
             title=f"{kpi.display_name} Share by {dim_col.replace('_', ' ').title()}",
-            subtitle=f"Contribution across {dim_col.replace('_', ' ').title()}",
+            subtitle=f"Contribution across {dim_col.replace('_', ' ').title()}{excl_note}",
             categories=[str(v) for v in agg_df[dim_col].tolist()],
             series=[
                 ChartSeries(
@@ -834,6 +868,11 @@ class VisualGrammarEngine:
         else:
             df_plot[kpi.name] = pd.to_numeric(df_plot[kpi.name], errors="coerce")
             df_plot = df_plot.dropna(subset=[date_col, kpi.name]).sort_values(by=date_col)
+        # Exclude out-of-range future corrupt dates (> today + 1d) from historical curve unless all rows are future
+        now_cutoff = pd.Timestamp.utcnow().tz_localize(None) + pd.Timedelta(days=1)
+        hist_subset = df_plot[df_plot[date_col] <= now_cutoff]
+        if not hist_subset.empty:
+            df_plot = hist_subset
         if df_plot.empty:
             return None
 
@@ -863,6 +902,19 @@ class VisualGrammarEngine:
                 if len(weekly) >= 4:
                     freq = "W-MON"
                     resampled = weekly
+
+        # Drop incomplete trailing period (e.g., partial current month or week) so actuals & forecast don't plunge artificially
+        if len(resampled) >= 4 and (kpi.metric_type == "ADDITIVE" or is_count_kpi):
+            try:
+                period_counts = df_plot.set_index(date_col)[kpi.name].resample(freq).count().sort_index()
+                if len(period_counts) >= 4:
+                    nonzero_cnts = period_counts.iloc[:-1][period_counts.iloc[:-1] > 0]
+                    med_cnt = float(nonzero_cnts.median()) if len(nonzero_cnts) > 0 else 0.0
+                    last_cnt = float(period_counts.iloc[-1])
+                    if med_cnt >= 4 and last_cnt < 0.45 * med_cnt:
+                        resampled = resampled.iloc[:-1].copy()
+            except Exception:
+                pass
 
         if resampled.empty:
             return None
@@ -1301,8 +1353,24 @@ class VisualGrammarEngine:
         ]
         applied_filters = getattr(session, "applied_filters", {}) or {}
         applied_date_range = getattr(session, "applied_date_range", {}) or {}
+        import hashlib
+        from datetime import datetime, timezone
+
+        sess_id = getattr(session, "session_id", "default")
+        conf_state = "Verified" if session.is_autonomous() else "Qualified"
+        gen_ts = datetime.now(timezone.utc).isoformat()
+
+        def _make_receipt_id(kind: str, label: str) -> str:
+            raw = f"{sess_id}|{kind}|{label}|{len(resolved_repairs)}|{applied_filters}|{applied_date_range}"
+            return "rcpt_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:10]
+
         for card in scorecards_raw:
             mp = dict(card.get("math_provenance") or {})
+            mp["receipt_id"] = _make_receipt_id("kpi", str(card.get("kpi_name", "")))
+            mp["metric_label"] = card.get("display_name") or card.get("kpi_name")
+            mp["source_tables"] = [card.get("table_name")] if card.get("table_name") else []
+            mp["confidence_state"] = conf_state
+            mp["generated_at"] = gen_ts
             mp["applied_repairs"] = resolved_repairs
             mp["active_filters"] = applied_filters
             if applied_date_range.get("start_date") or applied_date_range.get("end_date"):
@@ -1356,6 +1424,27 @@ class VisualGrammarEngine:
                     p_value=kd.get("p_value"),
                     is_statistically_significant=kd.get("is_statistically_significant"),
                     power_warning=kd.get("power_warning"),
+                    receipt={
+                        "receipt_id": _make_receipt_id("kitagawa", str(kd.get("dimension", ""))),
+                        "metric_label": f"Kitagawa Rate/Mix ({kd['numerator']} / {kd['denominator']})",
+                        "formula": f"SUM({kd['numerator']}) / SUM({kd['denominator']}) grouped by {kd['dimension']}",
+                        "sql_preview": (
+                            f"SELECT \"{kd['dimension']}\", SUM(\"{kd['numerator']}\") AS num, "
+                            f"SUM(\"{kd['denominator']}\") AS den FROM \"{primary_kpi.table_name if primary_kpi else 'table'}\" GROUP BY 1"
+                        ),
+                        "rows_used": int((kd.get("sample_size_t0") or 0) + (kd.get("sample_size_t1") or 0)) or sum(
+                            len(df) for df in session.tables.values()
+                        ),
+                        "source_tables": [primary_kpi.table_name] if primary_kpi else list(session.tables.keys())[:1],
+                        "source_columns": [kd["numerator"], kd["denominator"], kd["dimension"]],
+                        "date_window": f"{applied_date_range.get('start_date') or '...'} to {applied_date_range.get('end_date') or '...'}"
+                        if (applied_date_range.get("start_date") or applied_date_range.get("end_date"))
+                        else "Midpoint t0 vs t1 split",
+                        "applied_repairs": resolved_repairs,
+                        "active_filters": applied_filters,
+                        "confidence_state": conf_state,
+                        "generated_at": gen_ts,
+                    },
                 )
 
         hitl_cards = [
@@ -1476,13 +1565,44 @@ class VisualGrammarEngine:
         ingest_warnings = list(ingest_meta.get("warnings", []) or [])
         ledger_obj = getattr(session, "execution_ledger", None)
         ledger_list = ledger_obj.to_list() if hasattr(ledger_obj, "to_list") else []
+
+        # Enrich every statistical finding with an inspectable Number Receipt
+        import copy as _copy
+        investigation_out = _copy.deepcopy(getattr(session, "investigation", {}) or {})
+        total_tbl_rows = sum(table_row_counts.values())
+        for f_item in investigation_out.get("findings") or []:
+            if isinstance(f_item, dict) and not f_item.get("receipt"):
+                fid = str(f_item.get("finding_id", f_item.get("title", "finding")))
+                f_item["receipt"] = {
+                    "receipt_id": _make_receipt_id("finding", fid),
+                    "metric_label": f_item.get("title", "Finding"),
+                    "formula": f_item.get("evidence") or f_item.get("category", "Deterministic Statistical Test"),
+                    "sql_preview": (
+                        f"Deterministic {f_item.get('category', 'STAT')} calculation on "
+                        f"{f_item.get('n_samples') or total_tbl_rows} records (Benjamini-Hochberg / MAD / OLS)"
+                    ),
+                    "rows_used": int(f_item.get("n_samples") or total_tbl_rows),
+                    "source_tables": list(session.tables.keys())[:2],
+                    "source_columns": [k.name for k in session.kpis[:2]],
+                    "date_window": f"{applied_date_range.get('start_date') or '...'} to {applied_date_range.get('end_date') or '...'}"
+                    if (applied_date_range.get("start_date") or applied_date_range.get("end_date"))
+                    else "All available dates",
+                    "applied_repairs": resolved_repairs,
+                    "active_filters": applied_filters,
+                    "confidence_state": conf_state if f_item.get("is_significant", True) else "Qualified",
+                    "generated_at": gen_ts,
+                }
+
+        from tests.evaluation.golden_eval import load_golden_baseline
+        benchmark_summary = load_golden_baseline()
+
         return DashboardSpec(
-            session_id=getattr(session, "session_id", "default"),
+            session_id=sess_id,
             domain=session.domain,
             domain_confidence=session.domain_confidence,
             confidence_score=session.confidence_score,
             is_autonomous=session.is_autonomous(),
-            total_rows=sum(table_row_counts.values()),
+            total_rows=total_tbl_rows,
             date_min=date_min,
             date_max=date_max,
             table_row_counts=table_row_counts,
@@ -1499,7 +1619,7 @@ class VisualGrammarEngine:
             autonomy_mode=getattr(session, "autonomy_mode", "autonomous_supervised"),
             plan=getattr(session, "plan", {}) or {},
             eda_summary=getattr(session, "eda_summary", {}) or {},
-            investigation=getattr(session, "investigation", {}) or {},
+            investigation=investigation_out,
             report=getattr(session, "report", {}) or {},
             ledger=ledger_list,
             version_count=len(getattr(session, "dataset_versions", []) or []),
@@ -1507,8 +1627,10 @@ class VisualGrammarEngine:
             applied_date_range=applied_date_range,
             ingest_warnings=ingest_warnings,
             learned_contracts_applied=list((getattr(session, "ingest_metadata", {}) or {}).get("learned_contracts_applied") or []),
+            auto_cleaned_checks=list((getattr(session, "ingest_metadata", {}) or {}).get("auto_cleaned_checks") or []),
             ai_proposals=ai_proposals,
             last_repair_diff=getattr(session, "last_repair_diff", None),
+            benchmark_summary=benchmark_summary,
         )
 
     # ------------------------------------------------------------------

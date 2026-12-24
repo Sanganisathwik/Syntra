@@ -136,14 +136,14 @@ export function OmniSourceLauncher({
   };
 
   return (
-    <section className="relative overflow-hidden rounded-[1.75rem] border border-[#d9d6d0] bg-white/85 p-6 backdrop-blur-md shadow-[0_1px_2px_rgb(60_50_40/0.04),0_18px_42px_-20px_rgb(90_78_62/0.25),inset_0_1px_0_rgb(255_255_255/0.95)] md:p-8">
+    <section className="relative flex flex-1 flex-col justify-between overflow-hidden rounded-2xl border border-[#e2e8f0] bg-white p-6 shadow-[0_1px_3px_rgb(15_23_42/0.05)] sm:p-8 lg:p-10">
       {/* Subtle warm radial & isometric grid echo matching hero */}
       <div
         aria-hidden
         className="pointer-events-none absolute inset-0"
         style={{
           background:
-            "radial-gradient(ellipse 55% 65% at 88% 12%, rgb(79 70 229 / 0.08) 0%, transparent 70%), radial-gradient(ellipse 45% 50% at 10% 90%, rgb(233 230 223 / 0.65) 0%, transparent 70%)",
+            "radial-gradient(ellipse 60% 60% at 88% 12%, rgb(15 118 110 / 0.04) 0%, transparent 70%)",
         }}
       />
       <div
@@ -158,28 +158,28 @@ export function OmniSourceLauncher({
         }}
       />
 
-      <div className="relative z-10 flex flex-col gap-6">
+      <div className="relative z-10 flex flex-1 flex-col justify-between gap-6">
         {/* Top bar */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#d9d6d0]/70 pb-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#e2e8f0]/70 pb-5">
           <div className="flex items-center gap-3.5">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#4f46e5]/25 bg-[#4f46e5]/10 text-[#4f46e5] shadow-[0_1px_2px_rgb(60_50_40/0.05)]">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[#0f766e]/25 bg-[#0f766e]/10 text-[#0f766e] shadow-[0_1px_2px_rgb(60_50_40/0.05)]">
               <Sparkles className="h-5 w-5" strokeWidth={1.8} />
             </div>
             <div>
-              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-[#74716c]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#4f46e5]" aria-hidden />
+              <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em] text-[#475569]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#0f766e]" aria-hidden />
                 Omni-Source Launcher
               </div>
-              <h2 className="mt-0.5 text-xl font-semibold tracking-[-0.025em] text-[#171717]">
-                SYNTRA
+              <h2 className="mt-0.5 text-xl font-semibold tracking-[-0.025em] text-[#0f172a]">
+                Verified
               </h2>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {domain && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d9d6d0] bg-[#f8f7f3] px-3 py-1 text-[11px] font-medium text-[#171717]">
-                <Database className="h-3 w-3 text-[#4f46e5]" />
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e2e8f0] bg-[#f8fafc] px-3 py-1 text-[11px] font-medium text-[#0f172a]">
+                <Database className="h-3 w-3 text-[#0f766e]" />
                 {domain.replace(/_/g, " ")}
               </span>
             )}
@@ -202,7 +202,7 @@ export function OmniSourceLauncher({
               </span>
             )}
             {typeof totalRows === "number" && totalRows > 0 && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#d9d6d0] bg-white px-3 py-1 text-[11px] font-medium text-[#74716c] tabular-nums">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e2e8f0] bg-white px-3 py-1 text-[11px] font-medium text-[#475569] tabular-nums">
                 {tableCount} Table(s) • {totalRows.toLocaleString()} Rows
               </span>
             )}
@@ -210,15 +210,15 @@ export function OmniSourceLauncher({
         </div>
 
         {/* Business Objective Input (SYNTRA Goal-Driven Analysis) */}
-        <div className="rounded-2xl border border-[#d9d6d0] bg-[#f8f7f3]/70 p-3.5">
+        <div className="rounded-2xl border border-[#e2e8f0] bg-[#f8fafc]/70 p-3.5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="syntra-objective"
-              className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#74716c]"
+              className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#475569]"
             >
               Business Objective (Optional)
             </label>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#4f46e5]/25 bg-[#4f46e5]/10 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#3730a3]">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#0f766e]/25 bg-[#0f766e]/10 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#0f172a]">
               Autonomous + Supervised Approvals
             </span>
           </div>
@@ -228,16 +228,16 @@ export function OmniSourceLauncher({
             value={objective}
             onChange={(e) => onObjectiveChange(e.target.value)}
             placeholder="e.g. Analyze my sales data, identify why revenue changed, and recommend actions..."
-            className="w-full rounded-xl border border-[#d9d6d0] bg-white px-3.5 py-2 text-sm text-[#171717] placeholder:text-[#74716c]/75 focus:border-[#4f46e5] focus:outline-none"
+            className="w-full rounded-xl border border-[#e2e8f0] bg-white px-3.5 py-2 text-sm text-[#0f172a] placeholder:text-[#475569]/75 focus:border-[#0f766e] focus:outline-none"
           />
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex min-w-0 flex-wrap gap-1.5">
               {OBJECTIVE_PRESETS.map((preset) => (
                 <button
                   key={preset}
                   type="button"
                   onClick={() => onObjectiveChange(preset)}
-                  className="cursor-pointer rounded-full border border-[#d9d6d0] bg-white/85 px-2.5 py-1 text-[11px] font-medium text-[#74716c] transition-colors hover:border-[#4f46e5]/50 hover:text-[#171717]"
+                  className="max-w-full cursor-pointer whitespace-normal rounded-full border border-[#e2e8f0] bg-white px-2.5 py-1 text-left text-[11px] font-medium text-[#475569] transition-colors hover:border-[#0f766e]/50 hover:text-[#0f172a]"
                 >
                   {preset}
                 </button>
@@ -254,10 +254,10 @@ export function OmniSourceLauncher({
                   }
                 }}
                 className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors",
+                  "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors",
                   previewMode
-                    ? "border-[#4f46e5] bg-[#4f46e5]/10 text-[#4338ca]"
-                    : "border-[#d9d6d0] bg-white text-[#74716c] hover:text-[#171717]"
+                    ? "border-[#0f766e] bg-[#0f766e]/10 text-[#115e59]"
+                    : "border-[#e2e8f0] bg-white text-[#475569] hover:text-[#0f172a]"
                 )}
               >
                 <Eye className="h-3 w-3" />
@@ -268,7 +268,7 @@ export function OmniSourceLauncher({
         </div>
 
         {/* Input controls */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-12">
           {/* Drag-and-drop dropzone */}
           <div
             role="button"
@@ -288,10 +288,10 @@ export function OmniSourceLauncher({
             onDrop={handleDrop}
             onClick={() => fileInputRef.current?.click()}
             className={cn(
-              "lg:col-span-5 flex cursor-pointer items-center gap-4 rounded-2xl border border-dashed p-4 transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4f46e5]",
+              "min-w-0 flex min-h-[120px] cursor-pointer items-center gap-4 rounded-2xl border border-dashed p-5 transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f766e] md:col-span-1 xl:col-span-5",
               isDragging
-                ? "border-[#4f46e5] bg-[#4f46e5]/8 shadow-[0_10px_28px_-16px_rgb(79_70_229/0.45)]"
-                : "border-[#d9d6d0] bg-[#f8f7f3]/75 hover:border-[#4f46e5]/60 hover:bg-white"
+                ? "border-[#0f766e] bg-[#0f766e]/8 shadow-[0_8px_22px_-14px_rgb(15_118_110/0.35)]"
+                : "border-[#e2e8f0] bg-[#f8fafc] hover:border-[#0f766e]/60 hover:bg-white"
             )}
           >
             <input
@@ -306,19 +306,19 @@ export function OmniSourceLauncher({
                 if (files.length > 0) queueFiles(files);
               }}
             />
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#d9d6d0] bg-white text-[#4f46e5] shadow-[0_1px_2px_rgb(60_50_40/0.05)]">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#e2e8f0] bg-white text-[#0f766e] shadow-[0_1px_2px_rgb(60_50_40/0.05)]">
               <UploadCloud className="h-5 w-5" strokeWidth={1.7} />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-semibold tracking-[-0.01em] text-[#171717]">
+                <span className="text-sm font-semibold tracking-[-0.01em] text-[#0f172a]">
                   Upload Excel or CSV Datasets
                 </span>
-                <span className="rounded-full border border-[#d9d6d0] bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#74716c]">
+                <span className="rounded-full border border-[#e2e8f0] bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#475569]">
                   CSV · XLSX · TSV
                 </span>
               </div>
-              <div className="mt-0.5 truncate text-xs text-[#74716c]">
+              <div className="mt-0.5 truncate text-xs text-[#475569]">
                 {selectedLabel
                   ? `Queued: ${selectedLabel}`
                   : "Auto-delimiter .csv / .tsv & multi-tab .xlsx via FastExcel"}
@@ -329,9 +329,9 @@ export function OmniSourceLauncher({
           {/* Google Sheets / Direct URL bar */}
           <form
             onSubmit={handleUrlSubmit}
-            className="lg:col-span-4 flex items-center gap-2 rounded-2xl border border-[#d9d6d0] bg-white p-2 shadow-[0_1px_2px_rgb(60_50_40/0.04)] transition-colors focus-within:border-[#4f46e5]"
+            className="flex min-w-0 items-center gap-2 rounded-2xl border border-[#e2e8f0] bg-white p-2 shadow-[0_1px_2px_rgb(15_23_42/0.04)] transition-colors focus-within:border-[#0f766e] md:col-span-1 xl:col-span-4"
           >
-            <Link2 className="ml-2.5 h-4 w-4 shrink-0 text-[#74716c]" />
+            <Link2 className="ml-2.5 h-4 w-4 shrink-0 text-[#64748b]" />
             <input
               type="text"
               inputMode="url"
@@ -341,12 +341,12 @@ export function OmniSourceLauncher({
                 if (inputNotice) setInputNotice(null);
               }}
               placeholder="Paste Google Sheets link or .csv / .xlsx URL..."
-              className="w-full min-w-0 bg-transparent text-sm text-[#171717] placeholder:text-[#74716c]/75 focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-sm text-[#0f172a] placeholder:text-[#64748b]/80 focus:outline-none"
             />
             <button
               type="submit"
               disabled={!url.trim() || isStreaming}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#171717] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#4f46e5] disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#0f172a] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#0f766e] disabled:cursor-not-allowed disabled:opacity-45"
             >
               Analyze
               <ArrowRight className="h-3.5 w-3.5" />
@@ -354,7 +354,7 @@ export function OmniSourceLauncher({
           </form>
 
           {/* Sample Switcher (3 zero-upload workbooks incl. 5-Trap Audit) */}
-          <div className="lg:col-span-3 flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 md:col-span-2 xl:col-span-3">
             <button
               type="button"
               disabled={isStreaming || isPreviewLoading}
@@ -367,7 +367,7 @@ export function OmniSourceLauncher({
                   onLaunchSample("pasted_orders");
                 }
               }}
-              className="flex-1 cursor-pointer rounded-full border border-[#d9d6d0] bg-white/80 px-3 py-2.5 text-[11px] font-medium text-[#171717] shadow-[0_1px_2px_rgb(60_50_40/0.04)] transition-all hover:border-[#171717]/35 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex-1 min-w-[96px] cursor-pointer rounded-full border border-[#e2e8f0] bg-white px-3 py-2.5 text-[11px] font-medium text-[#0f172a] shadow-[0_1px_2px_rgb(15_23_42/0.04)] transition-colors hover:border-[#0f766e]/50 hover:bg-[#f8fafc] disabled:cursor-not-allowed disabled:opacity-50"
             >
               Orders (28)
             </button>
@@ -383,7 +383,7 @@ export function OmniSourceLauncher({
                   onLaunchSample("saas_demo");
                 }
               }}
-              className="flex-1 cursor-pointer rounded-full bg-[#4f46e5] px-3 py-2.5 text-[11px] font-medium text-white shadow-[0_10px_22px_-12px_rgb(79_70_229/0.7)] transition-all hover:bg-[#4338ca] disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex-1 min-w-[96px] cursor-pointer rounded-full bg-[#0f172a] px-3 py-2.5 text-[11px] font-medium text-white shadow-sm transition-colors hover:bg-[#0f766e] disabled:cursor-not-allowed disabled:opacity-50"
             >
               SaaS 3-Tab
             </button>
@@ -400,7 +400,7 @@ export function OmniSourceLauncher({
                   onLaunchSample("trap_demo");
                 }
               }}
-              className="w-full cursor-pointer rounded-full border border-amber-500/40 bg-amber-50/90 px-3 py-2 text-[11px] font-semibold text-amber-950 transition-all hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+              className="w-full cursor-pointer rounded-full border border-[#e2e8f0] bg-[#f8fafc] px-3 py-2 text-[11px] font-semibold text-[#0f766e] transition-colors hover:border-[#0f766e]/50 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
             >
               Enterprise Trap Audit (5 Bugs)
             </button>
@@ -408,20 +408,20 @@ export function OmniSourceLauncher({
         </div>
 
         {isPreviewLoading && (
-          <div className="flex items-center gap-2 rounded-2xl border border-[#d9d6d0] bg-[#f8f7f3] px-4 py-3 text-xs font-medium text-[#74716c]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#4f46e5]" />
+          <div className="flex items-center gap-2 rounded-2xl border border-[#e2e8f0] bg-[#f8fafc] px-4 py-3 text-xs font-medium text-[#475569]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#0f766e]" />
             Inspecting detected sheets, header rows, encoding, and date formats...
           </div>
         )}
 
         {previewData && (
-          <div className="rounded-2xl border border-[#4f46e5]/30 bg-white p-4 shadow-[0_8px_24px_-16px_rgb(79_70_229/0.25)]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d9d6d0]/70 pb-3">
+          <div className="rounded-2xl border border-[#0f766e]/30 bg-white p-4 shadow-[0_8px_24px_-16px_rgb(15_118_110/0.25)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e2e8f0]/70 pb-3">
               <div>
-                <h3 className="text-sm font-semibold text-[#171717]">
+                <h3 className="text-sm font-semibold text-[#0f172a]">
                   Import Preview · {previewData.tables.length} Detected Table(s) across {previewData.tabs.length} Tab(s)
                 </h3>
-                <p className="text-xs text-[#74716c]">
+                <p className="text-xs text-[#475569]">
                   Verify headers, encoding, and date formats before Syntra runs the autonomous pipeline.
                 </p>
               </div>
@@ -432,7 +432,7 @@ export function OmniSourceLauncher({
                     setPreviewData(null);
                     setPendingSource(null);
                   }}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#d9d6d0] bg-white px-3 py-1.5 text-xs font-medium text-[#74716c] hover:text-[#171717]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#e2e8f0] bg-white px-3 py-1.5 text-xs font-medium text-[#475569] hover:text-[#0f172a]"
                 >
                   <X className="h-3.5 w-3.5" />
                   Cancel
@@ -440,7 +440,7 @@ export function OmniSourceLauncher({
                 <button
                   type="button"
                   onClick={confirmPendingRun}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#4f46e5] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#4338ca]"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#0f766e] px-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#115e59]"
                 >
                   Confirm & Run Analysis
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -464,10 +464,10 @@ export function OmniSourceLauncher({
 
             <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
               {previewData.tables.map((tbl) => (
-                <div key={tbl.table_name} className="rounded-xl border border-[#d9d6d0]/80 bg-[#f8f7f3]/65 p-3">
-                  <div className="flex items-center justify-between text-xs font-semibold text-[#171717]">
+                <div key={tbl.table_name} className="rounded-xl border border-[#e2e8f0]/80 bg-[#f8fafc]/65 p-3">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#0f172a]">
                     <span>{tbl.table_name}</span>
-                    <span className="font-mono text-[11px] font-normal text-[#74716c]">
+                    <span className="font-mono text-[11px] font-normal text-[#475569]">
                       {tbl.row_count} rows · {tbl.column_count} cols · hdr row {tbl.header_row_index + 1}
                     </span>
                   </div>
@@ -475,17 +475,17 @@ export function OmniSourceLauncher({
                     {tbl.columns.slice(0, 10).map((col) => (
                       <span
                         key={col}
-                        className="rounded-md border border-[#d9d6d0] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#171717]"
+                        className="rounded-md border border-[#e2e8f0] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#0f172a]"
                       >
                         {col}
                       </span>
                     ))}
                     {tbl.columns.length > 10 && (
-                      <span className="text-[10px] text-[#74716c]">+{tbl.columns.length - 10} more</span>
+                      <span className="text-[10px] text-[#475569]">+{tbl.columns.length - 10} more</span>
                     )}
                   </div>
                   {tbl.sample_rows[0] && (
-                    <div className="mt-2 truncate font-mono text-[10px] text-[#74716c]">
+                    <div className="mt-2 truncate font-mono text-[10px] text-[#475569]">
                       Sample row 1: {Object.entries(tbl.sample_rows[0]).slice(0, 4).map(([k, v]) => `${k}=${String(v ?? "null")}`).join(" · ")}
                     </div>
                   )}
@@ -501,9 +501,12 @@ export function OmniSourceLauncher({
           </div>
         )}
 
-        {/* Live SSE Pipeline Stage Pills */}
-        {stage !== "idle" && (
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+        {/* Pipeline Stage Bar (idle blueprint + live SSE progress) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e2e8f0] pt-5">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#64748b]">
+            {stage === "idle" ? "Autonomous Analysis Pipeline" : "Live Execution Pipeline"}
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
             {PIPELINE_STEPS.map((step, idx) => {
               const stepIdx = stageOrder.indexOf(step.key);
               const isDone =
@@ -518,26 +521,26 @@ export function OmniSourceLauncher({
                     isDone
                       ? "border-emerald-600/25 bg-emerald-50 text-emerald-800"
                       : isActive
-                      ? "border-[#4f46e5]/40 bg-[#4f46e5]/10 text-[#171717] shadow-[0_6px_18px_-12px_rgb(79_70_229/0.5)]"
-                      : "border-[#d9d6d0] bg-[#f8f7f3] text-[#74716c]"
+                      ? "border-[#0f766e]/40 bg-[#0f766e]/10 text-[#0f172a] shadow-[0_6px_18px_-12px_rgb(15_118_110/0.5)]"
+                      : "border-[#e2e8f0] bg-[#f8fafc] text-[#475569]"
                   )}
                 >
-                  <span className="text-[10px] font-semibold tabular-nums text-[#74716c]">
+                  <span className="text-[10px] font-semibold tabular-nums text-[#475569]">
                     {String(idx + 1).padStart(2, "0")}
                   </span>
                   {isDone ? (
                     <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                   ) : isActive ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#4f46e5]" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0f766e]" />
                   ) : (
-                    <span className="h-1.5 w-1.5 rounded-full bg-[#d9d6d0]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#cbd5e1]" />
                   )}
                   {step.label}
                 </div>
               );
             })}
           </div>
-        )}
+        </div>
       </div>
     </section>
   );

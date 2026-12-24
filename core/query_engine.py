@@ -19,8 +19,10 @@ import pandas as pd
 import polars as pl
 
 
-SESSION_CACHE_ROOT = Path(tempfile.gettempdir()) / "nexus_analyst_sessions"
-SESSION_TTL_SECONDS = 3600  # 1 hour TTL
+from core.storage import DEFAULT_ARTIFACT_ROOT, DEFAULT_RETENTION_SECONDS
+
+SESSION_CACHE_ROOT = DEFAULT_ARTIFACT_ROOT
+SESSION_TTL_SECONDS = DEFAULT_RETENTION_SECONDS
 
 
 def _quote_ident(name: str) -> str:
