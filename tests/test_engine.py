@@ -1021,6 +1021,15 @@ class TestEnginePipeline(unittest.TestCase):
         sem_yaml = yaml.safe_load(ContractExporter.to_semantic_model_yaml(session))
         self.assertGreaterEqual(len(sem_yaml["metrics"]), 1)
 
+        mem_target, mem_uri = ReadOnlyDBConnector._build_sqlite_connect_target("sqlite:///:memory:")
+        self.assertEqual(mem_target, ":memory:")
+        self.assertFalse(mem_uri)
+        posix_target, posix_uri = ReadOnlyDBConnector._build_sqlite_connect_target("sqlite:////tmp/syntra_test.db")
+        self.assertTrue(posix_target.startswith("file:///"))
+        self.assertFalse(posix_target.startswith("file://tmp"))
+        self.assertTrue(posix_target.endswith("syntra_test.db?mode=ro"))
+        self.assertTrue(posix_uri)
+
         with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tf:
             tmp_db = tf.name
         try:

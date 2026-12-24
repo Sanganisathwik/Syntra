@@ -11,7 +11,8 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-from typing import Any, Dict, List, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import pandas as pd
@@ -69,6 +70,24 @@ class ReadOnlyDBConnector:
                 "Read-only database connectors are disabled by default. Set ENABLE_DB_CONNECTORS=true to enable."
             )
 
+    @staticmethod
+    def _build_sqlite_connect_target(dsn: str, parsed: Any = None) -> Tuple[str, bool]:
+        raw_dsn = (dsn or "").strip()
+        parsed_url = parsed or urlparse(raw_dsn)
+        if raw_dsn.lower().startswith("sqlite:///"):
+            target = raw_dsn[len("sqlite:///") :]
+        elif parsed_url.netloc:
+            target = f"{parsed_url.netloc}{parsed_url.path}"
+        else:
+            target = parsed_url.path or ":memory:"
+
+        if not target or target.lstrip("/") == ":memory:":
+            return ":memory:", False
+
+        normalized_target = re.sub(r"^/{2,}", "/", target)
+        uri = f"{Path(normalized_target).resolve().as_uri()}?mode=ro"
+        return uri, True
+
     @classmethod
     def fetch_dataframe(
         cls,
@@ -89,10 +108,8 @@ class ReadOnlyDBConnector:
         bounded_sql = f"SELECT * FROM ({safe_sql}) AS _verified_sub LIMIT {int(row_limit)}"
 
         if scheme == "sqlite":
-            db_path = parsed.path or ":memory:"
-            # Open read-only URI when pointing to an actual file path
-            uri = f"file:{db_path}?mode=ro" if db_path != ":memory:" else db_path
-            conn = sqlite3.connect(uri, uri=(db_path != ":memory:"), timeout=timeout_seconds)
+            connect_target, use_uri = cls._build_sqlite_connect_target(dsn, parsed)
+            conn = sqlite3.connect(connect_target, uri=use_uri, timeout=timeout_seconds)
             try:
                 conn.execute("PRAGMA query_only = ON;")
                 df = pd.read_sql_query(bounded_sql, conn)
