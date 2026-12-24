@@ -332,8 +332,9 @@ class CodeSandbox:
                 "result": None,
             }
 
-        parent_conn, child_conn = multiprocessing.Pipe(duplex=False)
-        proc = multiprocessing.Process(
+        ctx = multiprocessing.get_context("spawn")
+        parent_conn, child_conn = ctx.Pipe(duplex=False)
+        proc = ctx.Process(
             target=_sandbox_worker,
             args=(code_str, input_dataframes, allow_duckdb, child_conn),
         )

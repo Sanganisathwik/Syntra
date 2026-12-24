@@ -11,9 +11,12 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from typing import Dict, List, Any, Optional
 
-from dotenv import load_dotenv
+try:
+    from dotenv import load_dotenv
 
-load_dotenv(override=False)
+    load_dotenv(override=False)
+except ImportError:  # pragma: no cover - optional in bare minimal environments
+    pass
 
 from fastapi import FastAPI, HTTPException, Request, Response as FastAPIResponse
 from fastapi.middleware.cors import CORSMiddleware
